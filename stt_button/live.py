@@ -51,10 +51,11 @@ def _ms(since: float) -> int:
 
 
 class LiveTake:
-    """recognizer.recognize(samples) -> text; get_cleaner() -> a cleaner with count_tokens and
-    clean_chunk, called at the first clean so the caller can still be loading it."""
+    """recognizer.recognize(samples) -> text; get_cleaner(block) -> a cleaner with count_tokens and
+    clean_chunk. It is first called at the first clean, so the caller can still be loading it; with
+    block false it returns None rather than wait, and only the stop calls it with block true."""
 
-    def __init__(self, recognizer, get_cleaner: Callable[[], object], cfg: dict, bubble=None,
+    def __init__(self, recognizer, get_cleaner: Callable[[bool], object | None], cfg: dict, bubble=None,
                  slicer: Slicer | None = None):
         self.bubble = bubble
         self.recognizer = recognizer
@@ -95,7 +96,9 @@ class LiveTake:
         spoken = slicer.last_speech_end
         if not slicer.paused or self._pending or slicer.start < spoken or skips_cleaner(self.raw, self.cfg):
             return False
-        cleaner = self.get_cleaner()
+        cleaner = self.get_cleaner(False)
+        if cleaner is None:
+            return False
         chunks = [c for c in live_chunks(self.raw, cleaner.count_tokens, self.cfg["chunk_min_tokens"],
                                          self.cfg["chunk_max_tokens"], final=True,
                                          cues=self.cfg["self_correction_cues"])
@@ -220,7 +223,9 @@ class LiveTake:
         raw = self.raw
         if skips_cleaner(raw, self.cfg):
             return []
-        cleaner = self.get_cleaner()
+        cleaner = self.get_cleaner(final)
+        if cleaner is None:
+            return []
         chunks = live_chunks(raw, cleaner.count_tokens, self.cfg["chunk_min_tokens"],
                              self.cfg["chunk_max_tokens"], final, cues=self.cfg["self_correction_cues"])
         for chunk in chunks:
@@ -261,7 +266,7 @@ class _NoopCleaner:
 
 def settle(recognizer, samples: np.ndarray, cfg: dict) -> str:
     """The text of `samples` decoded in settle windows: no pause cut, only the hard cut at slice_max_s."""
-    take = LiveTake(recognizer, lambda: _NoopCleaner(), cfg, slicer=Slicer.for_settle(cfg))
+    take = LiveTake(recognizer, lambda _block: _NoopCleaner(), cfg, slicer=Slicer.for_settle(cfg))
     take.feed(samples)
     take.stop()
     return take.raw

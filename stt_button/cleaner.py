@@ -397,9 +397,14 @@ class Cleaner:
             # Only the vocabulary, for chunking; Ollama has no tokenize endpoint.
             self._llm = Llama(model_path=str(model), vocab_only=True, verbose=False)
             self.ollama_model = self.spec["ollama_model"]
-            _ollama({"model": self.ollama_model, "keep_alive": OLLAMA_KEEP_ALIVE})  # loads it onto the GPU
         else:
             self._llm = Llama(model_path=str(model), n_ctx=4096, n_threads=8, verbose=False)
+
+    def warm(self) -> None:
+        """Returns once Ollama holds the model on the GPU, which after a cold boot can take over a
+        minute. The in-process backend is loaded by the constructor."""
+        if self.backend == "ollama":
+            _ollama({"model": self.ollama_model, "keep_alive": OLLAMA_KEEP_ALIVE})
 
     def release(self) -> None:
         """Unload from the GPU now; the in-process backend is freed with the object."""

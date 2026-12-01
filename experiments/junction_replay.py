@@ -97,7 +97,7 @@ def replay(recognizer, samples: np.ndarray, cfg: dict, settle: bool = False) -> 
         return settle_take(recognizer, samples, cfg)
     from stt_button.live import LiveTake
 
-    take = LiveTake(recognizer, Uncleaned, cfg, slicer=slicer_for(cfg, False))
+    take = LiveTake(recognizer, lambda _block: Uncleaned(), cfg, slicer=slicer_for(cfg, False))
     piece = int(FEED_S * SAMPLE_RATE)
     for start in range(0, len(samples), piece):
         take.feed(samples[start:start + piece])

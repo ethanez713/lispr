@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 import time
 import wave
 
@@ -162,7 +163,7 @@ def test_given_a_three_slice_take_when_fed_then_chunks_are_cleaned_before_the_st
 
     cleaner = UppercaseCleaner()
     slices = [labelled("a", 3), labelled("b", 3), labelled("c", 1)]
-    take = LiveTake(ScriptedRecognizer(*slices), lambda: cleaner, live_cfg())
+    take = LiveTake(ScriptedRecognizer(*slices), lambda _block: cleaner, live_cfg())
 
     take.feed(speech_like(65))
     assert len(cleaner.calls) == 2
@@ -178,7 +179,7 @@ def test_given_a_three_slice_take_when_fed_then_chunks_are_cleaned_before_the_st
 def test_given_a_five_word_take_when_finished_then_it_is_raw_and_the_cleaner_is_never_asked_for():
     from stt_button.live import LiveTake
 
-    def forbidden():
+    def forbidden(_block):
         raise AssertionError("the cleaner must not be touched")
 
     take = LiveTake(ScriptedRecognizer("Meet at noon, okay."), forbidden, live_cfg())
@@ -198,7 +199,7 @@ def spoken_then_silent(speech_s, silence_s):
 def idle_take(cleaner, *texts):
     from stt_button.live import LiveTake
 
-    take = LiveTake(ScriptedRecognizer(*texts), lambda: cleaner, live_cfg())
+    take = LiveTake(ScriptedRecognizer(*texts), lambda _block: cleaner, live_cfg())
     take.feed(spoken_then_silent(3, 3))
     return take
 
@@ -259,7 +260,7 @@ class SwappingCleaner(UppercaseCleaner):
 def test_given_a_clean_that_swaps_a_model_name_when_finished_then_the_chunk_is_inserted_as_heard():
     from stt_button.live import LiveTake
 
-    take = LiveTake(ScriptedRecognizer("Put it on the S20 Ultra please now"), lambda: SwappingCleaner(), live_cfg())
+    take = LiveTake(ScriptedRecognizer("Put it on the S20 Ultra please now"), lambda _block: SwappingCleaner(), live_cfg())
     take.feed(speech_like(3))
     result = take.finish()
 
@@ -270,7 +271,7 @@ def test_given_a_clean_that_swaps_a_model_name_when_finished_then_the_chunk_is_i
 def test_given_a_clean_that_keeps_the_names_when_finished_then_it_is_kept_and_no_drift_is_counted():
     from stt_button.live import LiveTake
 
-    take = LiveTake(ScriptedRecognizer("Put it on the Ultra please now"), lambda: SwappingCleaner(), live_cfg())
+    take = LiveTake(ScriptedRecognizer("Put it on the Ultra please now"), lambda _block: SwappingCleaner(), live_cfg())
     take.feed(speech_like(3))
     result = take.finish()
 
@@ -484,3 +485,98 @@ def test_given_the_loop_when_stepping_then_the_heartbeat_is_touched_every_interv
 
     beat = dictate.watch_step(tmp_path, beat, 100.0 + dictate.HEARTBEAT_S)
     assert heartbeat.stat().st_mtime > 1 and beat == 100.0 + dictate.HEARTBEAT_S
+
+
+class WarmingCleaner(UppercaseCleaner):
+    """An ollama cleaner whose GPU load lasts until `loaded` is set."""
+
+    backend = "ollama"
+
+    def __init__(self, refusal=None):
+        super().__init__()
+        self.loaded = threading.Event()
+        self.refusal = refusal
+        self.released = False
+
+    def warm(self):
+        assert self.loaded.wait(10)
+        if self.refusal:
+            raise self.refusal
+
+    def release(self):
+        self.released = True
+
+
+def loader_for(gpu, wait_s=0.2):
+    cpu = UppercaseCleaner()
+    cpu.backend = "llama"
+    cpu.release = lambda: None
+    return dictate.CleanerLoader({"ollama": gpu, "llama": cpu}.__getitem__, wait_s), cpu
+
+
+def test_given_a_gpu_load_still_running_when_the_stop_wait_passes_then_the_cpu_cleans():
+    from stt_button.live import LiveTake
+
+    gpu = WarmingCleaner()
+    loader, cpu = loader_for(gpu)
+    take = LiveTake(ScriptedRecognizer(labelled("a", 3)), loader, live_cfg())
+    take.feed(speech_like(3))
+    loader.stopped(time.monotonic())
+    began = time.monotonic()
+    result = take.finish()
+    waited = time.monotonic() - began
+    gpu.loaded.set()
+    loader.release()
+
+    assert waited < 2
+    assert gpu.calls == [] and cpu.calls
+    assert result.cleaned == trim_message_end("\n\n".join(c.upper() for c in cpu.calls))
+    assert loader.backend == "llama-fallback" and gpu.released
+
+
+def test_given_a_gpu_load_still_running_during_the_take_then_nothing_waits_or_cleans():
+    from stt_button.live import LiveTake
+
+    gpu = WarmingCleaner()
+    loader, cpu = loader_for(gpu, wait_s=60)
+    take = LiveTake(ScriptedRecognizer(labelled("a", 3), "", ""), loader, live_cfg())
+    began = time.monotonic()
+    take.feed(spoken_then_silent(3, 3))
+    started = take.idle_step(lambda: np.zeros(0, dtype=np.float32))
+    waited = time.monotonic() - began
+    gpu.loaded.set()
+
+    assert waited < 2 and not started
+    assert gpu.calls == [] and cpu.calls == []
+    loader.release()
+
+
+def test_given_a_gpu_load_that_lands_before_the_stop_wait_ends_then_the_gpu_cleans():
+    gpu = WarmingCleaner()
+    loader, cpu = loader_for(gpu, wait_s=5)
+    loader.stopped(time.monotonic())
+    threading.Timer(0.05, gpu.loaded.set).start()
+
+    assert loader(True) is gpu
+    assert loader.backend == "ollama" and loader.warm_ms is not None
+
+
+def test_given_ollama_refuses_the_load_when_asked_then_the_cpu_cleans():
+    gpu = WarmingCleaner(refusal=OSError("refused"))
+    gpu.loaded.set()
+    loader, cpu = loader_for(gpu, wait_s=5)
+
+    assert loader(True) is cpu
+    assert loader.backend == "llama" and loader.warm_ms is None
+
+
+def test_given_a_stop_long_past_when_the_cleaner_is_asked_for_then_it_does_not_wait_again():
+    gpu = WarmingCleaner()
+    loader, cpu = loader_for(gpu, wait_s=30)
+    loader.stopped(time.monotonic() - 31)
+    began = time.monotonic()
+
+    assert loader(True) is cpu
+    assert time.monotonic() - began < 2
+    gpu.loaded.set()
+    loader.release()

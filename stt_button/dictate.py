@@ -21,6 +21,7 @@ import subprocess
 import sys
 import time
 import wave
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -166,6 +167,76 @@ def running_pcm(pidfile: Path = PIDFILE) -> Path | None:
         return None
 
 
+class CleanerLoader:
+    """LiveTake's get_cleaner. The GPU cleaner loads on a thread; Ollama refusing it falls back to
+    the CPU there. A cold Ollama load can take over a minute, so a stop waits for it only until
+    wait_s past the stop and then cleans on the CPU.
+
+    make(backend) -> a cleaner for "ollama" or "llama"."""
+
+    def __init__(self, make: Callable[[str], object], wait_s: float):
+        import threading
+
+        self.make = make
+        self.wait_s = wait_s
+        self.warm_ms: int | None = None
+        self.backend: str | None = None
+        self._deadline: float | None = None
+        self._loaded = self._fallback = self._error = None
+        self._settled = threading.Event()
+        self._thread = threading.Thread(target=self._load, daemon=True)
+        self._thread.start()
+
+    def _load(self) -> None:
+        started = time.monotonic()
+        try:
+            try:
+                model = self.make("ollama")
+                model.warm()
+                self.warm_ms = int((time.monotonic() - started) * 1000)
+            except OSError as err:
+                if self._fallback is not None:
+                    return
+                print(f"Ollama unavailable ({err}); cleaning on the CPU", file=sys.stderr)
+                model = self.make("llama")
+            self._loaded = model
+        except Exception as err:
+            self._error = err
+        finally:
+            self._settled.set()
+
+    def stopped(self, at: float) -> None:
+        self._deadline = at + self.wait_s
+
+    def __call__(self, block: bool):
+        if self._fallback is not None:
+            return self._fallback
+        remaining = 0.0
+        if block:
+            deadline = self._deadline if self._deadline is not None else time.monotonic() + self.wait_s
+            remaining = max(0.0, deadline - time.monotonic())
+        if not self._settled.wait(remaining):
+            if not block:
+                return None
+            print(f"cleaner not loaded {self.wait_s} s after the stop; cleaning on the CPU", file=sys.stderr)
+            self._fallback = self.make("llama")
+            self.backend = "llama-fallback"
+            return self._fallback
+        if self._error is not None:
+            raise self._error
+        self.backend = self._loaded.backend
+        return self._loaded
+
+    def release(self) -> None:
+        """Waits out a load still running, so that it does not leave the model on the GPU."""
+        self._thread.join()
+        model, self._loaded = self._loaded, None
+        if model is None:
+            return
+        self.backend = self.backend or model.backend
+        model.release()
+
+
 def work(pcm: Path) -> None:
     import threading
 
@@ -179,44 +250,20 @@ def work(pcm: Path) -> None:
     take_id = pcm.stem
     stop_flag, cancel_flag, result_path = take_files(pcm)
     flags = (stop_flag, cancel_flag)
-    loaded: dict = {}
 
     def halted() -> bool:
         return stop_flag.exists() or cancel_flag.exists()
 
-    def load_cleaner():
-        # The GPU through Ollama is ~4x the CPU here when the laptop is in its performance mode;
-        # the in-process CPU backend covers Ollama being down.
-        try:
-            try:
-                loaded["model"] = Cleaner(backend="ollama")
-            except OSError as err:
-                print(f"Ollama unavailable ({err}); cleaning on the CPU", file=sys.stderr)
-                loaded["model"] = Cleaner()
-        except Exception as err:
-            loaded["error"] = err
-
-    loading = threading.Thread(target=load_cleaner, daemon=True)
-    loading.start()
-
-    def get_cleaner():
-        loading.join()
-        if "error" in loaded:
-            raise loaded["error"]
-        return loaded["model"]
-
-    def release_cleaner():
-        loading.join()
-        model = loaded.pop("model", None)
-        if model is not None:
-            loaded["backend"] = model.backend
-            model.release()
+    cleaner = CleanerLoader(lambda backend: Cleaner(backend=backend), cfg["stop_gpu_wait_s"])
 
     published = False
     try:
         bubble = SharedBubble(pcm.with_suffix(".bubble.json"))
         Preview(bubble, PcmTail(pcm).read, halted).start()
-        live = LiveTake(Recognizer(), get_cleaner, cfg, bubble)
+        load_started = time.monotonic()
+        recognizer = Recognizer()
+        recognizer_load_ms = int((time.monotonic() - load_started) * 1000)
+        live = LiveTake(recognizer, cleaner, cfg, bubble)
         tail = PcmTail(pcm)
         deadline = time.monotonic() + cfg["take_cap_s"] + ORPHAN_GRACE_S
         while not halted() and time.monotonic() < deadline:
@@ -228,6 +275,7 @@ def work(pcm: Path) -> None:
             pcm.unlink(missing_ok=True)
             bubble.path.unlink(missing_ok=True)
             return
+        cleaner.stopped(time.monotonic() - max(0.0, time.time() - stopped))
         live.mark_stop()
         live.feed(tail.read())
         result = live.finish()
@@ -238,7 +286,7 @@ def work(pcm: Path) -> None:
         published = True
         stop_to_result_ms = int((time.time() - stopped) * 1000)
         release_take(os.getpid(), flags=flags)
-        release_cleaner()
+        cleaner.release()
         bubble.path.unlink(missing_ok=True)
 
         audio_s = pcm_to_wav(pcm, DICTATION / f"{take_id}.wav")
@@ -253,7 +301,8 @@ def work(pcm: Path) -> None:
                 "idle_cleans": result.idle_cleans, "idle_hits": result.idle_hits, "cue": result.cue,
                 "context_decodes": result.context_decodes, "context_fallbacks": result.context_fallbacks,
                 "drifts": result.drifts, "rejects": result.rejects, "corrections": result.corrections, "corrections_kept": result.corrections_kept,
-                "cleaner_backend": loaded.get("backend"),
+                "cleaner_backend": cleaner.backend, "cleaner_warm_ms": cleaner.warm_ms,
+                "recognizer_load_ms": recognizer_load_ms,
                 "raw": result.raw, "cleaned": result.cleaned,
             }, ensure_ascii=False) + "\n")
     except Exception as err:
@@ -263,7 +312,7 @@ def work(pcm: Path) -> None:
     finally:
         # Pidfile before the unload, so the next take is not stuck behind this process's model.
         release_take(os.getpid(), flags=flags)
-        release_cleaner()
+        cleaner.release()
 
 
 def start_decision(requested: Path, running: Path | None) -> dict | None:

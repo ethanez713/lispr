@@ -1,5 +1,6 @@
 {
   "take_cap_s": 300,
+  "stop_gpu_wait_s": 3,
   "slice_max_s": 30,
   "slice_search_s": 5,
   "pause_s": 1.6,

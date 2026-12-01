@@ -367,7 +367,7 @@ class MarkingCleaner:
 def run_take_script(script: dict, with_idle: bool = True) -> dict:
     cfg = {**config.load(), **TAKE_CFG, **script.get("cfg", {}), "name_map": script.get("name_map", [])}
     recognizer = ScriptedRecognizer(script["slices"])
-    take = LiveTake(recognizer, lambda: MarkingCleaner(script.get("cleaner", [])), cfg)
+    take = LiveTake(recognizer, lambda _block: MarkingCleaner(script.get("cleaner", [])), cfg)
     piece = SR // 10
     for kind, segments in script["steps"]:
         audio = to_float(pcm_signal(segments)) if segments else np.zeros(0, dtype=np.float32)

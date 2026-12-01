@@ -63,7 +63,7 @@ def word_diff(logged: str, replayed: str) -> list[tuple[str, str]]:
 def replay(recognizer, samples: np.ndarray, cfg: dict) -> str:
     from stt_button.live import LiveTake
 
-    take = LiveTake(recognizer, Uncleaned, cfg)
+    take = LiveTake(recognizer, lambda _block: Uncleaned(), cfg)
     piece = int(FEED_S * SAMPLE_RATE)
     for start in range(0, len(samples), piece):
         take.feed(samples[start:start + piece])
