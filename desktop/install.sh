@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the Windows hotkey helper with the .NET Framework compiler that ships with Windows,
 # install it under %LOCALAPPDATA%\stt_button, start it at login, and launch it now. Also installs the
-# user service that starts dictation workers for it inside WSL.
+# user socket through which systemd starts a dictation worker inside WSL for each take.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,32 +25,44 @@ cp "$REPO/desktop/SttHotkey.cs" "$DEST/"
 
 UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p "$UNIT_DIR" "$REPO/data/dictation" "$DEST/takes"
-cat > "$UNIT_DIR/stt-dictate-watch.service" <<UNIT
+PORT="$(sed -n 's/^PORT = //p' "$REPO/stt_button/dictate.py")"
+cat > "$UNIT_DIR/stt-dictate.socket" <<UNIT
 [Unit]
-Description=Starts a dictation worker for each take the Windows helper opens
+Description=Desktop dictation takes from the Windows helper
+
+[Socket]
+ListenStream=127.0.0.1:$PORT
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
+UNIT
+cat > "$UNIT_DIR/stt-dictate@.service" <<UNIT
+[Unit]
+Description=One desktop dictation take
+CollectMode=inactive-or-failed
 
 [Service]
 WorkingDirectory=$REPO
 Environment=STT_MODEL_DIR=$MODELS
-ExecStart=$REPO/.venv/bin/python -m stt_button.dictate watch $DEST/takes
-Restart=always
-RestartSec=2
-# Workers are this service's children; restarting the watcher must not end a take in progress.
-KillMode=process
-StandardError=append:$REPO/data/dictation/watch.err
-
-[Install]
-WantedBy=default.target
+ExecStart=$REPO/.venv/bin/python -m stt_button.dictate serve
+StandardInput=socket
+StandardOutput=journal
+StandardError=append:$REPO/data/dictation/worker.err
 UNIT
+if [ -f "$UNIT_DIR/stt-dictate-watch.service" ]; then
+    systemctl --user disable --now stt-dictate-watch.service
+    rm "$UNIT_DIR/stt-dictate-watch.service"
+fi
 systemctl --user daemon-reload
-systemctl --user enable stt-dictate-watch.service
-systemctl --user restart stt-dictate-watch.service
+systemctl --user enable stt-dictate.socket
+systemctl --user restart stt-dictate.socket
 
 "$POWERSHELL" -NoProfile -Command "
 \$link = (New-Object -ComObject WScript.Shell).CreateShortcut(\"\$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\STT Hotkey.lnk\")
 \$link.TargetPath = '$DEST_WIN\\SttHotkey.exe'
-\$link.Arguments = '$REPO $MODELS'
+\$link.Arguments = '$PORT'
 \$link.Save()
-Start-Process -FilePath '$DEST_WIN\\SttHotkey.exe' -ArgumentList '$REPO','$MODELS'
+Start-Process -FilePath '$DEST_WIN\\SttHotkey.exe' -ArgumentList '$PORT'
 "
 echo "installed $DEST_WIN\\SttHotkey.exe; Ctrl+Alt+Space toggles, Ctrl+Alt+Shift+Space cancels"

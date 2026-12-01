@@ -1,7 +1,7 @@
 // Windows half of desktop dictation: global hotkeys, the microphone, an indicator, and pasting.
 // Compiled by desktop/install.sh with the .NET Framework csc.exe (C# 5); recognition and cleaning run in WSL.
 //
-//   SttHotkey.exe <repo dir in WSL> <model dir in WSL>
+//   SttHotkey.exe <port the WSL worker's socket listens on>
 //
 // Ctrl+Alt+Space toggles a take; Ctrl+Alt+Shift+Space cancels it.
 using System;
@@ -10,6 +10,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -26,7 +28,7 @@ static class Program {
         if (args.Length == 3 && args[0] == "--mic-check") {
             var mic = new Mic();
             mic.Open();
-            mic.BeginTake(args[2]);
+            mic.BeginTake(args[2], chunk => { });
             Thread.Sleep(int.Parse(args[1]) * 1000);
             mic.Close();
             return;
@@ -34,10 +36,10 @@ static class Program {
         bool created;
         using (new Mutex(true, "stt_button.SttHotkey", out created)) {
             if (!created) return;
-            string repo = args.Length > 0 ? args[0] : "/home/ezhou/stt_button";
-            string models = args.Length > 1 ? args[1] : "/home/ezhou/models/stt_button";
+            int port;
+            if (args.Length < 1 || !int.TryParse(args[0], out port)) port = 47815;
             Application.EnableVisualStyles();
-            Application.Run(new HotkeyWindow(repo, models));
+            Application.Run(new HotkeyWindow(port));
         }
     }
 }
@@ -68,11 +70,8 @@ class HotkeyWindow : Form {
     const uint VK_SPACE = 0x20;
     const int TOGGLE = 1, CANCEL = 2;
     const int TAKE_CAP_MS = 300 * 1000;
-    const int RESULT_POLL_MS = 50;
     const int RESULT_TIMEOUT_MS = 600 * 1000;
     const int START_TRIES = 4;
-    const int WATCHER_ALIVE_MS = 6000;
-    const int START_CLAIM_MS = 3000;
     // Long enough for Claude Code to have collapsed the first paste into its placeholder.
     const int PASTE_AGAIN_MS = 400;
     // Claude Code titles its terminal "<glyph> <topic>", and claude-autoresume swaps the glyph for any session's state
@@ -81,60 +80,39 @@ class HotkeyWindow : Form {
     // After a take the mic stays open this long, so the next take starts without opening the device.
     const int MIC_WARM_MS = 5 * 60 * 1000;
 
-    readonly string repo, models;
+    readonly int port;
     readonly string takesDir = Path.Combine(Application.StartupPath, "takes");
     readonly string logPath = Path.Combine(Application.StartupPath, "helper.log");
     readonly Indicator indicator = new Indicator();
     readonly Mic mic = new Mic();
     readonly MediaSessions media;
-    // Start is the only call that crosses into WSL, and it runs off the UI thread. Stop and cancel are
-    // files written here, so a launch that is timing out cannot hold them.
-    readonly BlockingCollection<Action> wslQueue = new BlockingCollection<Action>();
     readonly System.Windows.Forms.Timer capTimer = new System.Windows.Forms.Timer { Interval = TAKE_CAP_MS };
     readonly System.Windows.Forms.Timer micIdleTimer = new System.Windows.Forms.Timer { Interval = MIC_WARM_MS };
-    readonly System.Windows.Forms.Timer bubbleTimer = new System.Windows.Forms.Timer { Interval = 150 };
-    readonly System.Windows.Forms.Timer resultTimer = new System.Windows.Forms.Timer { Interval = RESULT_POLL_MS };
-    readonly System.Windows.Forms.Timer watcherTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-    // The resident WSL watcher touches this every 2 s. Its change is the signal, not its age against this clock,
-    // which the VM's clock drifts from after sleep.
-    readonly string watcherPath = Path.Combine(Application.StartupPath, "takes", ".watcher");
-    DateTime watcherMtime, watcherSeenAt = DateTime.MinValue;
-    // Bumped when a launch's take is no longer the one being started, so its remaining tries are dropped.
-    volatile int launchGeneration;
+    readonly System.Windows.Forms.Timer resultTimeout = new System.Windows.Forms.Timer { Interval = RESULT_TIMEOUT_MS };
+    // The connection of the take being recorded or waited on; anything from another one is stale.
+    TakeLink link;
     string takePath;
     string waitPath;
-    string resultPath;
-    string bubblePath, bubbleShown;
+    string heardSettled = "", heardPreview = "";
     bool busy;
     IntPtr target;
     DateTime stoppedAt;
 
-    public HotkeyWindow(string repo, string models) {
-        this.repo = repo;
-        this.models = models;
+    public HotkeyWindow(int port) {
+        this.port = port;
         media = new MediaSessions(Log);
         Directory.CreateDirectory(takesDir);
         CreateHandle();
         RegisterHotKey(Handle, TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE);
         RegisterHotKey(Handle, CANCEL, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE);
-        new Thread(() => { foreach (Action command in wslQueue.GetConsumingEnumerable()) command(); }) { IsBackground = true }.Start();
         capTimer.Tick += (s, e) => { if (takePath != null) Stop(); };
         micIdleTimer.Tick += (s, e) => { micIdleTimer.Stop(); mic.Close(); Log("mic closed after idle"); };
-        bubbleTimer.Tick += (s, e) => PollBubble();
-        resultTimer.Tick += (s, e) => PollResult();
-        watcherMtime = File.GetLastWriteTimeUtc(watcherPath);
-        watcherTimer.Tick += (s, e) => PollWatcher();
-        watcherTimer.Start();
+        resultTimeout.Tick += (s, e) => {
+            if (waitPath == null) return;
+            link.Cancel();
+            Finish(TakeLink.ErrorResult("timed out waiting for the transcript"));
+        };
     }
-
-    void PollWatcher() {
-        DateTime mtime = File.GetLastWriteTimeUtc(watcherPath);
-        if (mtime == watcherMtime) return;
-        watcherMtime = mtime;
-        watcherSeenAt = DateTime.Now;
-    }
-
-    bool WatcherAlive() { return (DateTime.Now - watcherSeenAt).TotalMilliseconds < WATCHER_ALIVE_MS; }
 
     protected override void SetVisibleCore(bool value) { base.SetVisibleCore(false); }
 
@@ -155,65 +133,26 @@ class HotkeyWindow : Form {
         micIdleTimer.Stop();
         string id = DateTime.Now.ToString("yyyyMMdd'T'HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0, 6);
         string path = Path.Combine(takesDir, id + ".pcm");
-        bool viaWatcher = WatcherAlive();
+        var opened = new TakeLink(port, id, StartSocket, Log,
+            (from, heard) => BeginInvoke(new Action(() => Heard(from, heard))),
+            (from, result) => BeginInvoke(new Action(() => Landed(from, result))));
         try {
             bool warm = mic.IsOpen;
             mic.Open();
-            mic.BeginTake(path);
-            Log("take started warm=" + warm + " via=" + (viaWatcher ? "watcher" : "wsl"));
+            mic.BeginTake(path, opened.Audio);
+            Log("take started warm=" + warm);
         } catch (Exception e) {
             Log("mic failed: " + e);
             indicator.Flash("⚠ microphone: " + e.Message);
             return;
         }
         takePath = path;
+        link = opened;
+        heardSettled = heardPreview = "";
         media.PauseAll();
-        bubblePath = Path.ChangeExtension(path, ".bubble.json");
-        bubbleShown = null;
-        bubbleTimer.Start();
         indicator.ShowText("● Recording");
         capTimer.Start();
-        resultPath = Path.ChangeExtension(path, ".result.json");
-        resultTimer.Start();
-        if (!viaWatcher) {
-            LaunchViaWsl(path);
-            return;
-        }
-        WriteFlag(Path.ChangeExtension(path, ".start"));
-        var claim = new System.Windows.Forms.Timer { Interval = START_CLAIM_MS };
-        claim.Tick += (s, e) => {
-            claim.Stop();
-            claim.Dispose();
-            ClaimStart(path);
-        };
-        claim.Start();
-    }
-
-    // The request is still on disk when the watcher never took it; moving it aside makes this the only starter.
-    void ClaimStart(string path) {
-        if (takePath != path && waitPath != path) return;
-        string request = Path.ChangeExtension(path, ".start");
-        try {
-            File.Move(request, request + ".claimed");
-        } catch (IOException) {
-            return;
-        }
-        try { File.Delete(request + ".claimed"); } catch (IOException) { }
-        Log("start via=fallback");
-        LaunchViaWsl(path);
-    }
-
-    void LaunchViaWsl(string path) {
-        int generation = ++launchGeneration;
-        RunWsl("start '" + WslPath(path) + "'", result => {
-            if (takePath != path && waitPath != path) return;
-            if (Field(result, "status") == "started") return;
-            FailStart(path, Field(result, "error") ?? "WSL did not start");
-        }, START_TRIES, generation);
-    }
-
-    void DropStart(string path) {
-        try { File.Delete(Path.ChangeExtension(path, ".start")); } catch (IOException) { }
+        opened.Start();
     }
 
     void Stop() {
@@ -222,226 +161,130 @@ class HotkeyWindow : Form {
         string path = takePath;
         EndRecording();
         takePath = null;
-        WriteFlag(Path.ChangeExtension(path, ".stop"));
+        link.Stop();
         busy = true;
         waitPath = path;
-        resultPath = Path.ChangeExtension(path, ".result.json");
         stoppedAt = DateTime.Now;
+        resultTimeout.Start();
         micIdleTimer.Start();
-        bubbleShown = null;
-        if (!PollBubble()) indicator.ShowText("… Transcribing");
-        resultTimer.Start();
+        if (!ShowHeard()) indicator.ShowText("… Transcribing");
     }
 
     void Cancel() {
         if (waitPath != null) {
-            string path = waitPath;
-            WriteFlag(Path.ChangeExtension(path, ".cancel"));
-            DropLaunch();
-            DropStart(path);
-            try { File.Delete(path); } catch (IOException e) { Log("delete failed: " + e.Message); }
+            DropLink();
+            Delete(waitPath);
             waitPath = null;
-            resultPath = null;
-            resultTimer.Stop();
+            resultTimeout.Stop();
             busy = false;
-            EndBubble();
             indicator.Flash("Cancelled");
             return;
         }
         if (takePath == null) return;
-        Abort("Cancelled");
-    }
-
-    void Abort(string message) {
-        DropLaunch();
-        EndBubble();
+        DropLink();
         capTimer.Stop();
         string path = takePath;
         EndRecording();
-        if (path != null) {
-            WriteFlag(Path.ChangeExtension(path, ".cancel"));
-            DropStart(path);
-            try { File.Delete(path); } catch (IOException e) { Log("delete failed: " + e.Message); }
-        }
         takePath = null;
-        resultTimer.Stop();
-        resultPath = null;
+        Delete(path);
         micIdleTimer.Start();
-        indicator.Flash(message);
+        indicator.Flash("Cancelled");
     }
 
-    // A failed launch ends the take at once. The pcm stays; the log names it.
-    void FailStart(string path, string error) {
-        if (waitPath == path) {
-            Finish(ErrorResult(error));
-            return;
-        }
-        if (takePath != path) return;
-        DropLaunch();
-        EndBubble();
+    void DropLink() {
+        link.Cancel();
+        link = null;
+    }
+
+    void Delete(string path) {
+        try { File.Delete(path); } catch (IOException e) { Log("delete failed: " + e.Message); }
+    }
+
+    void Heard(TakeLink from, Dictionary<string, object> heard) {
+        if (from != link) return;
+        heardSettled = Field(heard, "settled") ?? "";
+        heardPreview = Field(heard, "preview") ?? "";
+        ShowHeard();
+    }
+
+    bool ShowHeard() {
+        if (heardSettled.Length + heardPreview.Length == 0) return false;
+        bool recording = takePath != null;
+        indicator.ShowBubble(recording ? "\u25CF" : "\u2026", recording ? Color.FromArgb(255, 99, 99) : Color.Gray,
+            heardSettled, heardPreview);
+        return true;
+    }
+
+    // Before the stop, a result can only be the worker, or the way to it, failing.
+    void Landed(TakeLink from, Dictionary<string, object> result) {
+        if (from != link) return;
+        if (waitPath != null) Finish(result);
+        else FailStart(Field(result, "error") ?? "the worker could not start");
+    }
+
+    // A failed start ends the take at once. The pcm stays; the log names it.
+    void FailStart(string error) {
+        DropLink();
         capTimer.Stop();
+        string path = takePath;
         EndRecording();
         takePath = null;
-        resultTimer.Stop();
-        resultPath = null;
         micIdleTimer.Start();
         Log("start failed: " + error);
         Log("kept recording " + path);
         indicator.Flash("⚠ " + error);
     }
 
-    static Dictionary<string, object> ErrorResult(string error) {
-        return new Dictionary<string, object> { { "status", "error" }, { "error", error } };
-    }
-
     void Finish(Dictionary<string, object> result) {
-        resultTimer.Stop();
+        resultTimeout.Stop();
         busy = false;
         string path = waitPath;
         waitPath = null;
-        resultPath = null;
-        DropLaunch();
-        EndBubble();
+        link = null;
         string status = Field(result, "status");
         string text = Field(result, "text");
         Log(string.Format("result status={0} chars={1} stop_to_text_ms={2:0}", status, text == null ? 0 : text.Length,
             (DateTime.Now - stoppedAt).TotalMilliseconds));
-        if (status == "text" && string.IsNullOrEmpty(text)) {
-            indicator.Flash("No speech heard");
-        } else if (status == "text") {
-            indicator.Hide();
-            try {
-                Paste(text);
-            } catch (Exception e) {
-                Log("paste failed: " + e);
-                indicator.Flash("⚠ paste failed: " + e.Message);
-            }
-        } else {
+        if (status != "text") {
             Log("result error: " + Field(result, "error"));
             Log("kept recording " + path);
             indicator.Flash("⚠ " + (Field(result, "error") ?? status));
-        }
-    }
-
-    // Before the stop, a result can only be the worker refusing or failing to start the take.
-    void PollResult() {
-        if (resultPath == null) return;
-        if (waitPath != null && (DateTime.Now - stoppedAt).TotalMilliseconds >= RESULT_TIMEOUT_MS) {
-            Finish(ErrorResult("timed out waiting for the transcript"));
             return;
         }
-        if (!File.Exists(resultPath)) return;
-        string json = ReadShared(resultPath);
-        if (json == null) return;
-        Dictionary<string, object> result;
-        try {
-            result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-        } catch (Exception) {
+        Delete(path);
+        if (string.IsNullOrEmpty(text)) {
+            indicator.Flash("No speech heard");
             return;
         }
-        if (result == null) return;
-        try { File.Delete(resultPath); } catch (IOException) { }
-        if (waitPath != null) Finish(result);
-        else FailStart(takePath, Field(result, "error") ?? "the worker could not start");
-    }
-
-    // CreateNew leaves an existing flag's mtime alone: that mtime is when the stop was asked.
-    void WriteFlag(string path) {
-        if (File.Exists(path)) return;
+        indicator.Hide();
         try {
-            using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) { }
-        } catch (IOException e) {
-            if (!File.Exists(path)) Log("flag failed: " + e.Message);
+            Paste(text);
+        } catch (Exception e) {
+            Log("paste failed: " + e);
+            indicator.Flash("⚠ paste failed: " + e.Message);
         }
     }
 
-    static string ReadShared(string path) {
-        try {
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var reader = new StreamReader(stream, Encoding.UTF8)) {
-                string json = reader.ReadToEnd();
-                return json.Length == 0 ? null : json;
-            }
-        } catch (IOException) {
-            return null;
-        }
-    }
-
-    void DropLaunch() { launchGeneration++; }
-
-    // The WSL worker rewrites this file with what has been heard so far; a read that collides with
-    // a rewrite is skipped and retried on the next tick.
-    bool PollBubble() {
-        if (bubblePath == null) return false;
-        string json;
-        try {
-            using (var stream = new FileStream(bubblePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var reader = new StreamReader(stream, Encoding.UTF8))
-                json = reader.ReadToEnd();
-        } catch (IOException) {
-            return bubbleShown != null;
-        }
-        if (json == bubbleShown) return true;
-        Dictionary<string, object> parts;
-        try {
-            parts = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
-        } catch (Exception) {
-            return bubbleShown != null;
-        }
-        string settled = Field(parts, "settled") ?? "", preview = Field(parts, "preview") ?? "";
-        if (settled.Length + preview.Length == 0) return false;
-        bubbleShown = json;
-        bool recording = takePath != null;
-        indicator.ShowBubble(recording ? "\u25CF" : "\u2026", recording ? Color.FromArgb(255, 99, 99) : Color.Gray, settled, preview);
-        return true;
-    }
-
-    void EndBubble() {
-        bubbleTimer.Stop();
-        bubblePath = null;
-        bubbleShown = null;
-    }
-
-    static string WslPath(string windowsPath) {
-        return "/mnt/" + char.ToLowerInvariant(windowsPath[0]) + windowsPath.Substring(2).Replace('\\', '/');
-    }
-
+    // Only for a socket that does not answer: WSL is not running, or the socket is not listening.
     // Each launch opens a vmbus channel. That channel's order-7 allocation fails when the VM's memory is
-    // fragmented, and wsl.exe then times out at 30 s without the command ever running. Only start comes
-    // through here; whenever the worker comes up it reads the take from its first byte, including a stop
-    // already on disk. generation is the take this launch belongs to; once it changes, remaining tries stop.
-    void RunWsl(string command, Action<Dictionary<string, object>> done, int tries = 1, int generation = 0) {
-        string script = "cd '" + repo + "' && STT_MODEL_DIR='" + models + "' .venv/bin/python -m stt_button.dictate " + command;
-        wslQueue.Add(() => {
-            if (generation != 0 && generation != launchGeneration) return;
-            Dictionary<string, object> result = null;
-            for (int attempt = 1; attempt <= tries; attempt++) {
-                if (generation != 0 && generation != launchGeneration) return;
-                try {
-                    var info = new ProcessStartInfo("wsl.exe", "-e bash -c \"" + script + "\"") {
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        StandardOutputEncoding = new UTF8Encoding(false),
-                    };
-                    using (var process = Process.Start(info)) {
-                        string output = process.StandardOutput.ReadToEnd();
-                        process.WaitForExit();
-                        string lastLine = output.Trim();
-                        int newline = lastLine.LastIndexOf('\n');
-                        if (newline >= 0) lastLine = lastLine.Substring(newline + 1);
-                        result = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(lastLine);
-                        if (result == null) throw new InvalidOperationException("WSL returned nothing");
-                    }
-                    break;
-                } catch (Exception e) {
-                    Log(string.Format("wsl {0} failed attempt={1}/{2}: {3}", command.Split(' ')[0], attempt, tries, e.Message));
-                    result = new Dictionary<string, object> { { "status", "error" }, { "error", e.Message } };
+    // fragmented, and wsl.exe then times out at 30 s without the command ever running.
+    bool StartSocket(Func<bool> abandoned) {
+        for (int attempt = 1; attempt <= START_TRIES && !abandoned(); attempt++) {
+            try {
+                var info = new ProcessStartInfo("wsl.exe", "-e systemctl --user start stt-dictate.socket") {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                using (var process = Process.Start(info)) {
+                    process.WaitForExit();
+                    if (process.ExitCode == 0) return true;
+                    Log(string.Format("wsl start failed attempt={0}/{1}: exit {2}", attempt, START_TRIES, process.ExitCode));
                 }
+            } catch (Exception e) {
+                Log(string.Format("wsl start failed attempt={0}/{1}: {2}", attempt, START_TRIES, e.Message));
             }
-            if (generation != 0 && generation != launchGeneration) return;
-            BeginInvoke(new Action(() => done(result)));
-        });
+        }
+        return false;
     }
 
     static string Field(Dictionary<string, object> result, string key) {
@@ -541,6 +384,146 @@ class HotkeyWindow : Form {
         try {
             File.AppendAllText(logPath, DateTime.Now.ToString("s") + " " + line + Environment.NewLine);
         } catch (IOException) { }
+    }
+}
+
+// One take's connection to its WSL worker; stt_button/dictate.py documents the frames. Audio is queued
+// from the first sample, so what is spoken while WSL is still being reached is sent once it is.
+class TakeLink {
+    const int CONNECT_TIMEOUT_MS = 3000;
+    // The Windows side of a socket that has only just started listening can lag behind it.
+    const int CONNECT_TRIES_AFTER_START = 5;
+    const int CONNECT_RETRY_MS = 500;
+    const int HEADER_BYTES = 5, MAX_FRAME = 1 << 20;
+
+    readonly int port;
+    readonly Func<Func<bool>, bool> startSocket;
+    readonly Action<string> log;
+    readonly Action<TakeLink, Dictionary<string, object>> heard, landed;
+    readonly BlockingCollection<byte[]> outgoing = new BlockingCollection<byte[]>();
+    volatile bool cancelled;
+
+    public TakeLink(int port, string id, Func<Func<bool>, bool> startSocket, Action<string> log,
+            Action<TakeLink, Dictionary<string, object>> heard, Action<TakeLink, Dictionary<string, object>> landed) {
+        this.port = port;
+        this.startSocket = startSocket;
+        this.log = log;
+        this.heard = heard;
+        this.landed = landed;
+        Queue('H', Encoding.UTF8.GetBytes("{\"id\": \"" + id + "\"}"));
+    }
+
+    public static Dictionary<string, object> ErrorResult(string error) {
+        return new Dictionary<string, object> { { "status", "error" }, { "error", error } };
+    }
+
+    public void Start() { new Thread(Send) { IsBackground = true }.Start(); }
+
+    public void Audio(byte[] chunk) { Queue('A', chunk); }
+
+    public void Stop() { Queue('S', new byte[0]); }
+
+    // Nothing is delivered after a cancel.
+    public void Cancel() {
+        cancelled = true;
+        Queue('C', new byte[0]);
+        outgoing.CompleteAdding();
+    }
+
+    void Queue(char kind, byte[] payload) {
+        var frame = new byte[HEADER_BYTES + payload.Length];
+        frame[0] = (byte)kind;
+        for (int i = 0; i < 4; i++) frame[1 + i] = (byte)(payload.Length >> (24 - 8 * i));
+        Buffer.BlockCopy(payload, 0, frame, HEADER_BYTES, payload.Length);
+        try { outgoing.Add(frame); } catch (InvalidOperationException) { }
+    }
+
+    void Send() {
+        TcpClient client;
+        try {
+            client = Reach();
+        } catch (Exception e) {
+            if (!cancelled) landed(this, ErrorResult("WSL did not answer: " + e.Message));
+            return;
+        }
+        using (client) {
+            if (cancelled) return;
+            NetworkStream stream = client.GetStream();
+            var receiver = new Thread(() => Receive(stream)) { IsBackground = true };
+            receiver.Start();
+            try {
+                foreach (byte[] frame in outgoing.GetConsumingEnumerable()) stream.Write(frame, 0, frame.Length);
+                // Half-close and let the worker hang up: closing over unread bubbles resets the
+                // connection, which can lose the cancel.
+                client.Client.Shutdown(SocketShutdown.Send);
+            } catch (Exception e) {
+                // The receiver reports what became of the take.
+                log("send failed: " + e.Message);
+            }
+            receiver.Join();
+        }
+    }
+
+    TcpClient Reach() {
+        try {
+            return Connect();
+        } catch (Exception e) {
+            log("socket not reachable, starting it through wsl: " + e.Message);
+        }
+        if (!startSocket(() => cancelled)) throw new IOException("the dictation socket could not be started");
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return Connect();
+            } catch (Exception) {
+                if (attempt == CONNECT_TRIES_AFTER_START || cancelled) throw;
+                Thread.Sleep(CONNECT_RETRY_MS);
+            }
+        }
+    }
+
+    TcpClient Connect() {
+        var client = new TcpClient(AddressFamily.InterNetwork);
+        try {
+            IAsyncResult pending = client.BeginConnect(IPAddress.Loopback, port, null, null);
+            if (!pending.AsyncWaitHandle.WaitOne(CONNECT_TIMEOUT_MS)) throw new IOException("connect timed out");
+            client.EndConnect(pending);
+        } catch (Exception) {
+            client.Close();
+            throw;
+        }
+        client.NoDelay = true;
+        return client;
+    }
+
+    // Ends the sender once the result or the end of the connection has arrived.
+    void Receive(NetworkStream stream) {
+        Dictionary<string, object> result = null;
+        string failure = "WSL closed the connection without a result; see data/dictation/worker.err";
+        try {
+            var header = new byte[HEADER_BYTES];
+            while (result == null && Fill(stream, header)) {
+                int length = (header[1] << 24) | (header[2] << 16) | (header[3] << 8) | header[4];
+                if (length < 0 || length > MAX_FRAME) throw new IOException("frame of " + length + " bytes");
+                var payload = new byte[length];
+                if (!Fill(stream, payload)) break;
+                var message = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(payload));
+                if (header[0] == 'R') result = message;
+                else if (header[0] == 'B' && !cancelled) heard(this, message);
+            }
+        } catch (Exception e) {
+            failure = e.Message;
+        }
+        if (!cancelled) landed(this, result ?? ErrorResult(failure));
+        outgoing.CompleteAdding();
+    }
+
+    static bool Fill(Stream stream, byte[] buffer) {
+        for (int got = 0; got < buffer.Length; ) {
+            int read = stream.Read(buffer, got, buffer.Length - got);
+            if (read == 0) return false;
+            got += read;
+        }
+        return true;
     }
 }
 
@@ -696,6 +679,7 @@ class Mic {
     Thread poller;
     volatile bool running;
     FileStream take;
+    Action<byte[]> send;
 
     public bool IsOpen { get { return handle != IntPtr.Zero; } }
 
@@ -719,12 +703,19 @@ class Mic {
         poller.Start();
     }
 
-    public void BeginTake(string path) {
+    // The take goes to the file, which a failed take is recovered from, and to send.
+    public void BeginTake(string path, Action<byte[]> send) {
         lock (sync) {
             take = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-            foreach (byte[] chunk in preRoll) take.Write(chunk, 0, chunk.Length);
-            take.Flush();
+            this.send = send;
+            foreach (byte[] chunk in preRoll) Record(chunk);
         }
+    }
+
+    void Record(byte[] chunk) {
+        take.Write(chunk, 0, chunk.Length);
+        take.Flush();
+        send(chunk);
     }
 
     public void EndTake() {
@@ -732,6 +723,7 @@ class Mic {
             if (take == null) return;
             take.Dispose();
             take = null;
+            send = null;
         }
     }
 
@@ -778,10 +770,7 @@ class Mic {
 
     void Consume(byte[] chunk) {
         lock (sync) {
-            if (take != null) {
-                take.Write(chunk, 0, chunk.Length);
-                take.Flush();
-            }
+            if (take != null) Record(chunk);
             preRoll.Enqueue(chunk);
             preRollBytes += chunk.Length;
             while (preRollBytes - preRoll.Peek().Length >= PRE_ROLL_BYTES) preRollBytes -= preRoll.Dequeue().Length;
