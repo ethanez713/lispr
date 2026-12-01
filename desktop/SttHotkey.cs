@@ -666,7 +666,7 @@ class Mic {
     [StructLayout(LayoutKind.Sequential)]
     struct WAVEHDR { public IntPtr lpData; public uint dwBufferLength, dwBytesRecorded; public IntPtr dwUser; public uint dwFlags, dwLoops; public IntPtr lpNext, reserved; }
 
-    const uint WAVE_MAPPER = 0xFFFFFFFF, WHDR_DONE = 1;
+    const uint WAVE_MAPPER = 0xFFFFFFFF, WHDR_DONE = 1, CALLBACK_EVENT = 0x50000;
     const int BYTES_PER_SECOND = 32000, BUFFER_BYTES = 1600, BUFFERS = 16;
     // Audio kept from just before the hotkey, so a first word spoken with the keypress is not clipped.
     const int PRE_ROLL_BYTES = BYTES_PER_SECOND * 3 / 10;
@@ -676,8 +676,10 @@ class Mic {
     int preRollBytes;
     IntPtr handle = IntPtr.Zero;
     IntPtr[] headers;
-    Thread poller;
+    Thread drainer;
     volatile bool running;
+    // Set by the device each time it finishes a buffer.
+    readonly AutoResetEvent filled = new AutoResetEvent(false);
     FileStream take;
     Action<byte[]> send;
 
@@ -686,7 +688,7 @@ class Mic {
     public void Open() {
         if (IsOpen) return;
         var format = new WAVEFORMATEX { wFormatTag = 1, nChannels = 1, nSamplesPerSec = 16000, nAvgBytesPerSec = BYTES_PER_SECOND, nBlockAlign = 2, wBitsPerSample = 16 };
-        int error = waveInOpen(out handle, WAVE_MAPPER, ref format, IntPtr.Zero, IntPtr.Zero, 0);
+        int error = waveInOpen(out handle, WAVE_MAPPER, ref format, filled.SafeWaitHandle.DangerousGetHandle(), IntPtr.Zero, CALLBACK_EVENT);
         if (error != 0) { handle = IntPtr.Zero; throw new IOException("waveInOpen failed with MMRESULT " + error); }
         headers = new IntPtr[BUFFERS];
         int size = Marshal.SizeOf(typeof(WAVEHDR));
@@ -699,8 +701,8 @@ class Mic {
         }
         waveInStart(handle);
         running = true;
-        poller = new Thread(Poll) { IsBackground = true };
-        poller.Start();
+        drainer = new Thread(Drain) { IsBackground = true };
+        drainer.Start();
     }
 
     // The take goes to the file, which a failed take is recovered from, and to send.
@@ -731,7 +733,8 @@ class Mic {
         if (!IsOpen) return;
         EndTake();
         running = false;
-        poller.Join();
+        filled.Set();
+        drainer.Join();
         waveInReset(handle);
         int size = Marshal.SizeOf(typeof(WAVEHDR));
         foreach (IntPtr header in headers) {
@@ -745,14 +748,14 @@ class Mic {
     }
 
     // Buffers fill in the order they were queued, so they are drained in that same order.
-    void Poll() {
+    void Drain() {
         int size = Marshal.SizeOf(typeof(WAVEHDR));
         int next = 0;
         while (running) {
             IntPtr header = headers[next];
             var h = (WAVEHDR)Marshal.PtrToStructure(header, typeof(WAVEHDR));
             if ((h.dwFlags & WHDR_DONE) == 0) {
-                Thread.Sleep(10);
+                filled.WaitOne();
                 continue;
             }
             var chunk = new byte[h.dwBytesRecorded];
