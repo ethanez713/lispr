@@ -3,10 +3,9 @@ recognizer's text for slices not yet cleaned, then the streaming preview model's
 audio no slice has covered yet.
 """
 
-import json
 import threading
 import time
-from pathlib import Path
+from collections.abc import Callable
 
 from stt_button.asr import join_slices
 
@@ -59,48 +58,42 @@ class Bubble:
 
 
 class SharedBubble(Bubble):
-    """A Bubble the worker and the preview thread both feed, rewritten atomically to a file for the
-    helper to draw. Preview updates are written at most every min_interval_s."""
+    """A Bubble the worker and the preview thread both feed, sent to the helper to draw whenever its
+    text changes. Preview updates are sent at most every min_interval_s."""
 
-    def __init__(self, path: Path, min_interval_s: float = 0.15):
+    def __init__(self, send: Callable[[str, str], None], min_interval_s: float = 0.15):
         super().__init__()
-        self.path = path
+        self.send = send
         self.min_interval_s = min_interval_s
         self._lock = threading.Lock()
-        self._written: tuple[str, str] | None = None
-        self._last_write = 0.0
+        self._sent: tuple[str, str] | None = None
+        self._last_send = 0.0
 
     def preview(self, words):
         with self._lock:
             super().preview(words)
-            self._write(throttle=True)
+            self._publish(throttle=True)
 
     def slice_landed(self, end_s, text):
         with self._lock:
             super().slice_landed(end_s, text)
-            self._write()
+            self._publish()
 
     def chunk_cleaned(self, raw, cleaned):
         with self._lock:
             super().chunk_cleaned(raw, cleaned)
-            self._write()
+            self._publish()
 
     def flush(self) -> None:
         with self._lock:
-            self._write()
+            self._publish()
 
-    def _write(self, throttle: bool = False) -> None:
+    def _publish(self, throttle: bool = False) -> None:
         now = time.monotonic()
-        if throttle and now - self._last_write < self.min_interval_s:
+        if throttle and now - self._last_send < self.min_interval_s:
             return
-        settled, preview = self.text()
-        if (settled, preview) == self._written:
+        text = self.text()
+        if text == self._sent:
             return
-        partial = self.path.with_suffix(".tmp")
-        partial.write_text(json.dumps({"settled": settled, "preview": preview}, ensure_ascii=False))
-        try:
-            partial.replace(self.path)
-        except PermissionError:
-            # Windows refuses the rename while the helper has the file open; the next write retries.
-            return
-        self._written, self._last_write = (settled, preview), now
+        self.send(*text)
+        self._sent, self._last_send = text, now

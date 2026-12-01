@@ -2,27 +2,21 @@
 
 import sys
 import threading
-import time
-from collections.abc import Callable
-
-import numpy as np
 
 from stt_button import config
 from stt_button.asr import SAMPLE_RATE
 from stt_button.bubble import words_from_tokens
 
 THREADS = 2
-IDLE_S = 0.05
 
 
 class Preview(threading.Thread):
-    """read() returns the audio appended since the last call; the thread ends once stopped()."""
+    """reader is a dictate.FeedReader of its own; the thread ends once the take halts."""
 
-    def __init__(self, bubble, read: Callable[[], np.ndarray], stopped: Callable[[], bool]):
+    def __init__(self, bubble, reader):
         super().__init__(daemon=True)
         self.bubble = bubble
-        self.read = read
-        self.stopped = stopped
+        self.reader = reader
 
     def run(self) -> None:
         import sherpa_onnx
@@ -36,10 +30,10 @@ class Preview(threading.Thread):
             decoder=str(model / "decoder.int8.onnx"), joiner=str(model / "joiner.int8.onnx"),
             num_threads=THREADS, decoding_method="greedy_search", model_type="nemo_transducer")
         stream = recognizer.create_stream()
-        while not self.stopped():
-            audio = self.read()
+        while not self.reader.halted:
+            audio = self.reader.read()
             if not len(audio):
-                time.sleep(IDLE_S)
+                self.reader.wait()
                 continue
             stream.accept_waveform(SAMPLE_RATE, audio)
             while recognizer.is_ready(stream):

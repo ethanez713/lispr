@@ -1,10 +1,12 @@
 import json
 import os
+import socket
 import threading
 import time
 import wave
 
 import numpy as np
+import pytest
 
 from stt_button import asr, dictate
 from stt_button.cleaner import trim_message_end
@@ -49,25 +51,6 @@ def test_given_eleven_minutes_of_takes_when_retained_then_oldest_deleted_down_to
     assert sorted(p.name for p in tmp_path.glob("*.wav")) == ["b.wav", "c.wav", "d.wav"]
 
 
-def test_given_a_written_result_when_taken_then_it_is_consumed_once(tmp_path):
-    path = tmp_path / "result.json"
-    dictate.write_result({"status": "text", "text": "héllo\nworld"}, path)
-
-    assert dictate.take_result(path) == {"status": "text", "text": "héllo\nworld"}
-    assert dictate.take_result(path) is None
-
-
-def test_given_a_pidfile_for_a_dead_or_foreign_process_when_checked_then_no_worker(tmp_path):
-    pidfile = tmp_path / "worker.pid"
-    pidfile.write_text(str(os.getpid()))  # this pytest process is alive but is not a dictate worker
-
-    assert dictate.running_worker(pidfile) is None
-
-
-def test_given_no_pidfile_when_checked_then_no_worker(tmp_path):
-    assert dictate.running_worker(tmp_path / "missing.pid") is None
-
-
 def test_given_pcm_bytes_when_wrapped_then_wav_duration_matches(tmp_path):
     pcm = tmp_path / "t.pcm"
     pcm.write_bytes(b"\0\0" * SR * 3)
@@ -75,46 +58,6 @@ def test_given_pcm_bytes_when_wrapped_then_wav_duration_matches(tmp_path):
     assert dictate.pcm_to_wav(pcm, tmp_path / "t.wav") == 3.0
     with wave.open(str(tmp_path / "t.wav")) as w:
         assert (w.getframerate(), w.getnchannels(), w.getnframes()) == (SR, 1, SR * 3)
-
-
-def test_given_a_newer_take_owns_the_pidfile_when_an_old_worker_releases_then_it_is_kept(tmp_path):
-    pidfile = tmp_path / "worker.pid"
-    pidfile.write_text("222")
-    stop_flag = tmp_path / "stop"
-    stop_flag.touch()
-
-    dictate.release_take(111, pidfile, (stop_flag,))
-
-    assert pidfile.read_text() == "222" and stop_flag.exists()
-
-
-def test_given_its_own_pidfile_when_a_worker_releases_then_it_is_removed(tmp_path):
-    pidfile = tmp_path / "worker.pid"
-    pidfile.write_text("111")
-    stop_flag = tmp_path / "stop"
-    stop_flag.touch()
-
-    dictate.release_take(111, pidfile, (stop_flag,))
-
-    assert not pidfile.exists() and not stop_flag.exists()
-
-
-def test_given_a_write_that_ends_mid_sample_when_tailed_then_the_half_sample_waits_for_the_rest(tmp_path):
-    pcm = tmp_path / "t.pcm"
-    samples = np.array([1000, -2000, 3000], dtype="<i2").tobytes()
-    tail = dictate.PcmTail(pcm)
-    pcm.write_bytes(samples[:3])
-
-    first = tail.read()
-    with pcm.open("ab") as f:
-        f.write(samples[3:])
-    second = tail.read()
-
-    assert (np.concatenate([first, second]) * 32768).round().astype(int).tolist() == [1000, -2000, 3000]
-
-
-def test_given_no_file_yet_when_tailed_then_empty(tmp_path):
-    assert dictate.PcmTail(tmp_path / "missing.pcm").read().size == 0
 
 
 class ScriptedRecognizer:
@@ -279,214 +222,6 @@ def test_given_a_clean_that_keeps_the_names_when_finished_then_it_is_kept_and_no
     assert result.drifts == 0
 
 
-def test_given_a_stop_flag_when_asked_then_the_stop_time_is_when_the_flag_was_written(tmp_path):
-    flag = tmp_path / "stop"
-    flag.touch()
-    os.utime(flag, (1000.0, 1000.0))
-
-    assert dictate.stop_requested_at(flag) == 1000.0
-    assert dictate.stop_requested_at(tmp_path / "missing") > 1000.0
-
-
-def test_given_a_pcm_path_when_take_files_are_derived_then_they_sit_beside_it(tmp_path):
-    pcm = tmp_path / "20261009T120000-abcdef.pcm"
-
-    stop, cancel, result = dictate.take_files(pcm)
-
-    assert (stop, cancel, result) == (
-        tmp_path / "20261009T120000-abcdef.stop",
-        tmp_path / "20261009T120000-abcdef.cancel",
-        tmp_path / "20261009T120000-abcdef.result.json",
-    )
-
-
-def test_given_a_worker_cmdline_when_parsed_then_the_pcm_is_the_work_argument():
-    cmd = b"\0".join([
-        b"/usr/bin/python", b"-m", b"stt_button.dictate", b"_work",
-        os.fsencode("/mnt/c/takes/a take.pcm"), b"",
-    ])
-
-    assert dictate.pcm_from_cmdline(cmd) == dictate.Path("/mnt/c/takes/a take.pcm")
-    assert dictate.pcm_from_cmdline(b"python\0-m\0stt_button.dictate\0stop\0") is None
-
-
-def _isolate_take(monkeypatch, tmp_path, running):
-    monkeypatch.setattr(dictate, "DICTATION", tmp_path)
-    monkeypatch.setattr(dictate, "PIDFILE", tmp_path / "worker.pid")
-    monkeypatch.setattr(dictate, "running_pcm", lambda pidfile=None: running)
-
-
-def test_given_a_worker_already_on_the_pcm_when_start_is_asked_then_it_is_started_without_spawning(tmp_path, monkeypatch):
-    pcm = tmp_path / "a.pcm"
-    _isolate_take(monkeypatch, tmp_path, pcm)
-
-    def popen(*args, **kwargs):
-        raise AssertionError("spawned")
-
-    monkeypatch.setattr(dictate.subprocess, "Popen", popen)
-
-    assert dictate.start(str(pcm)) == {"status": "started"}
-    assert not (tmp_path / "worker.pid").exists()
-
-
-def test_given_a_worker_on_another_pcm_when_start_is_asked_then_it_is_busy(tmp_path, monkeypatch):
-    _isolate_take(monkeypatch, tmp_path, tmp_path / "other.pcm")
-
-    def popen(*args, **kwargs):
-        raise AssertionError("spawned")
-
-    monkeypatch.setattr(dictate.subprocess, "Popen", popen)
-
-    result = dictate.start(str(tmp_path / "a.pcm"))
-
-    assert result == {"status": "error", "error": "a take is already open"}
-
-
-def test_given_no_worker_when_start_is_asked_then_it_spawns_and_keeps_a_stop_file(tmp_path, monkeypatch):
-    pcm = tmp_path / "a.pcm"
-    stop = pcm.with_suffix(".stop")
-    stop.write_text("asked")
-    _isolate_take(monkeypatch, tmp_path, None)
-    spawned = {}
-
-    class Proc:
-        pid = 4242
-
-    def popen(args, **kwargs):
-        spawned["args"] = args
-        return Proc()
-
-    monkeypatch.setattr(dictate.subprocess, "Popen", popen)
-
-    assert dictate.start(str(pcm)) == {"status": "started"}
-    assert spawned["args"][-2:] == ["_work", str(pcm)]
-    assert (tmp_path / "worker.pid").read_text() == "4242"
-    assert stop.read_text() == "asked"
-
-
-def test_given_a_reader_holding_the_result_when_written_then_the_replace_is_retried(tmp_path, monkeypatch):
-    path = tmp_path / "take.result.json"
-    real_replace = dictate.Path.replace
-    failures = {"left": 2}
-
-    def replace(self, target):
-        if failures["left"] and self.suffix == ".tmp":
-            failures["left"] -= 1
-            raise PermissionError("sharing violation")
-        return real_replace(self, target)
-
-    monkeypatch.setattr(dictate.Path, "replace", replace)
-    monkeypatch.setattr(dictate.time, "sleep", lambda seconds: None)
-
-    dictate.write_result({"status": "text", "text": "kept"}, path)
-
-    assert failures["left"] == 0
-    assert json.loads(path.read_text()) == {"status": "text", "text": "kept"}
-    assert not path.with_suffix(".tmp").exists()
-
-
-def test_given_the_workers_pcm_when_stop_is_asked_then_the_stop_file_is_written_and_the_result_returned(tmp_path, monkeypatch):
-    pcm = tmp_path / "take.pcm"
-    monkeypatch.setattr(dictate, "running_pcm", lambda pidfile=None: pcm)
-    dictate.write_result({"status": "text", "text": "hello"}, pcm.with_suffix(".result.json"))
-
-    assert dictate.stop() == {"status": "text", "text": "hello"}
-    assert pcm.with_suffix(".stop").is_file()
-    assert not pcm.with_suffix(".result.json").exists()
-
-
-def test_given_the_workers_pcm_when_cancel_is_asked_then_the_cancel_file_is_written(tmp_path, monkeypatch):
-    pcm = tmp_path / "take.pcm"
-    monkeypatch.setattr(dictate, "running_pcm", lambda pidfile=None: pcm)
-
-    assert dictate.cancel() == {"status": "cancelled"}
-    assert pcm.with_suffix(".cancel").is_file()
-
-
-def test_given_no_worker_when_stop_or_cancel_is_asked_then_nothing_is_opened(tmp_path, monkeypatch):
-    monkeypatch.setattr(dictate, "running_pcm", lambda pidfile=None: None)
-
-    assert dictate.stop()["error"].startswith("no take was open")
-    assert dictate.cancel() == {"status": "idle"}
-    assert list(tmp_path.iterdir()) == []
-
-
-def test_given_a_worker_that_vanishes_when_stop_waits_then_it_reports_no_take(tmp_path, monkeypatch):
-    pcm = tmp_path / "take.pcm"
-    seen = {"n": 0}
-
-    def running(pidfile=None):
-        seen["n"] += 1
-        return pcm if seen["n"] == 1 else None
-
-    monkeypatch.setattr(dictate, "running_pcm", running)
-    monkeypatch.setattr(dictate, "RESULT_TIMEOUT_S", 1)
-    monkeypatch.setattr(dictate.time, "sleep", lambda seconds: None)
-
-    result = dictate.stop()
-
-    assert result["status"] == "error" and result["error"].startswith("no take was open")
-    assert not pcm.with_suffix(".stop").exists()
-
-
-def test_given_start_requests_when_claimed_then_each_pcm_is_returned_once_and_the_request_is_gone(tmp_path):
-    (tmp_path / "a.start").touch()
-    (tmp_path / "b.start").touch()
-    (tmp_path / "a.pcm").write_bytes(b"\0\0")
-    (tmp_path / "c.bubble.json").write_text("{}")
-
-    claimed = sorted(dictate.claim_starts(tmp_path))
-
-    assert claimed == [tmp_path / "a.pcm", tmp_path / "b.pcm"]
-    assert dictate.claim_starts(tmp_path) == []
-    assert (tmp_path / "a.pcm").exists()
-
-
-def test_given_a_start_that_fails_when_served_then_the_error_is_the_takes_result(tmp_path, monkeypatch):
-    monkeypatch.setattr(dictate, "start", lambda pcm: {"status": "error", "error": "a take is already open"})
-
-    dictate.serve_start(tmp_path / "t.pcm")
-
-    assert dictate.take_result(tmp_path / "t.result.json") == {"status": "error", "error": "a take is already open"}
-
-
-def test_given_start_raising_when_served_then_the_exception_becomes_the_takes_result(tmp_path, monkeypatch):
-    def boom(pcm):
-        raise OSError("no space")
-
-    monkeypatch.setattr(dictate, "start", boom)
-
-    dictate.serve_start(tmp_path / "t.pcm")
-
-    assert dictate.take_result(tmp_path / "t.result.json") == {"status": "error", "error": "OSError: no space"}
-
-
-def test_given_a_start_that_succeeds_when_served_then_no_result_is_written(tmp_path, monkeypatch):
-    monkeypatch.setattr(dictate, "start", lambda pcm: {"status": "started"})
-
-    dictate.serve_start(tmp_path / "t.pcm")
-
-    assert not (tmp_path / "t.result.json").exists()
-
-
-def test_given_the_loop_when_stepping_then_the_heartbeat_is_touched_every_interval_and_start_requests_are_served(tmp_path, monkeypatch):
-    served = []
-    monkeypatch.setattr(dictate, "serve_start", served.append)
-    heartbeat = tmp_path / dictate.HEARTBEAT
-
-    beat = dictate.watch_step(tmp_path, float("-inf"), 100.0)
-    assert heartbeat.exists() and beat == 100.0
-    os.utime(heartbeat, (1, 1))
-
-    (tmp_path / "t.start").touch()
-    beat = dictate.watch_step(tmp_path, beat, 100.0 + dictate.HEARTBEAT_S - 0.1)
-    assert heartbeat.stat().st_mtime == 1 and beat == 100.0
-    assert served == [tmp_path / "t.pcm"]
-
-    beat = dictate.watch_step(tmp_path, beat, 100.0 + dictate.HEARTBEAT_S)
-    assert heartbeat.stat().st_mtime > 1 and beat == 100.0 + dictate.HEARTBEAT_S
-
-
 class WarmingCleaner(UppercaseCleaner):
     """An ollama cleaner whose GPU load lasts until `loaded` is set."""
 
@@ -580,3 +315,190 @@ def test_given_a_stop_long_past_when_the_cleaner_is_asked_for_then_it_does_not_w
     assert time.monotonic() - began < 2
     gpu.loaded.set()
     loader.release()
+
+
+TAKE_ID = "20261130T225721-f5d882"
+
+
+def pcm16(samples):
+    return (samples * 32767).astype("<i2").tobytes()
+
+
+class SocketTake:
+    """A worker serving one end of a socket pair, with the helper's end held here."""
+
+    def __init__(self, directory, *texts, recognizer=None, preview_words=None):
+        self.helper, worker = socket.socketpair()
+        self.helper.settimeout(10)
+        self.stream = self.helper.makefile("rb")
+        self.recognizers_loaded = 0
+        self.errors = []
+        cleaner = UppercaseCleaner()
+        cleaner.backend, cleaner.warm, cleaner.release = "ollama", lambda: None, lambda: None
+
+        def load_recognizer():
+            self.recognizers_loaded += 1
+            return recognizer or ScriptedRecognizer(*texts)
+
+        def start_preview(bubble, reader):
+            if preview_words:
+                bubble.preview(preview_words)
+
+        def run():
+            with worker:
+                try:
+                    dictate.serve(worker, live_cfg(), directory, load_recognizer, lambda backend: cleaner,
+                                  start_preview)
+                except Exception as err:
+                    self.errors.append(err)
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+
+    def send(self, kind, payload=b""):
+        self.helper.sendall(dictate.frame(kind, payload))
+
+    def hello(self, take_id=TAKE_ID, **extra):
+        self.send(b"H", json.dumps({"id": take_id, **extra}).encode())
+
+    def speak(self, seconds):
+        data = pcm16(speech_like(seconds))
+        for at in range(0, len(data), 1600):
+            self.send(b"A", data[at:at + 1600])
+
+    def frames_until_result(self):
+        frames = []
+        while (message := dictate.read_frame(self.stream)) is not None:
+            frames.append((message[0], json.loads(message[1])))
+            if message[0] == b"R":
+                break
+        return frames
+
+    def hang_up(self):
+        self.stream.close()
+        self.helper.close()
+        self.thread.join(10)
+        assert not self.thread.is_alive()
+
+
+def test_given_audio_then_a_stop_when_served_then_the_text_comes_back_and_the_take_is_kept(tmp_path):
+    take = SocketTake(tmp_path, "Meet at noon, okay.")
+    take.hello()
+    take.speak(3)
+    take.send(b"S")
+    frames = take.frames_until_result()
+    take.hang_up()
+
+    assert frames[-1] == (b"R", {"status": "text", "text": "Meet at noon okay"})
+    with wave.open(str(tmp_path / f"{TAKE_ID}.wav")) as w:
+        assert w.getnframes() == 3 * SR
+    logged = json.loads((tmp_path / "log.jsonl").read_text())
+    assert (logged["id"], logged["cleaned"], logged["cleaner_backend"]) == (TAKE_ID, "Meet at noon okay", "ollama")
+    assert take.errors == []
+
+
+def test_given_a_take_that_is_not_to_be_kept_when_served_then_nothing_is_written(tmp_path):
+    take = SocketTake(tmp_path, "Meet at noon, okay.")
+    take.hello(keep=False)
+    take.speak(3)
+    take.send(b"S")
+    frames = take.frames_until_result()
+    take.hang_up()
+
+    assert frames[-1][1]["status"] == "text"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_given_the_preview_and_a_landed_slice_when_served_then_bubble_frames_arrive_before_the_result(tmp_path):
+    take = SocketTake(tmp_path, "Meet at noon, okay.", preview_words=[("meet", 0.4)])
+    take.hello()
+    take.speak(3)
+    take.send(b"S")
+    frames = take.frames_until_result()
+    take.hang_up()
+
+    bubbles = [message for kind, message in frames if kind == b"B"]
+    assert bubbles[0] == {"settled": "", "preview": "meet"}
+    assert bubbles[-1]["settled"] == "Meet at noon, okay."
+
+
+def test_given_a_cancel_when_served_then_no_result_comes_and_nothing_is_kept(tmp_path):
+    take = SocketTake(tmp_path, "Meet at noon, okay.")
+    take.hello()
+    take.speak(3)
+    take.send(b"C")
+
+    assert take.frames_until_result() == []
+    take.hang_up()
+    assert list(tmp_path.iterdir()) == [] and take.errors == []
+
+
+def test_given_a_hang_up_before_the_stop_when_served_then_the_take_is_cancelled(tmp_path):
+    take = SocketTake(tmp_path, "Meet at noon, okay.")
+    take.hello()
+    take.speak(3)
+    take.hang_up()
+
+    assert list(tmp_path.iterdir()) == [] and take.errors == []
+
+
+def test_given_a_recognizer_that_fails_when_served_then_the_error_is_the_result(tmp_path):
+    class Broken:
+        def recognize(self, samples):
+            raise RuntimeError("no model")
+
+    take = SocketTake(tmp_path, recognizer=Broken())
+    take.hello()
+    take.speak(3)
+    take.send(b"S")
+    frames = take.frames_until_result()
+    take.hang_up()
+
+    assert frames[-1] == (b"R", {"status": "error", "error": "RuntimeError: no model"})
+
+
+@pytest.mark.parametrize("first", [
+    dictate.frame(b"H", json.dumps({"id": "../../etc/passwd"}).encode()),
+    dictate.frame(b"H", b"[]"),
+    dictate.frame(b"A", b"\0\0"),
+    b"HEAD / HTTP/1.1\r\n\r\n",
+])
+def test_given_anything_but_a_valid_hello_when_served_then_it_is_refused_before_a_model_loads(tmp_path, first):
+    take = SocketTake(tmp_path)
+    take.helper.sendall(first)
+    frames = take.frames_until_result()
+    take.hang_up()
+
+    assert frames[0][1]["status"] == "error"
+    assert take.recognizers_loaded == 0 and list(tmp_path.iterdir()) == []
+
+
+def test_given_a_write_that_ends_mid_sample_when_read_then_the_half_sample_waits_for_the_rest():
+    feed = dictate.AudioFeed()
+    samples = np.array([1000, -2000, 3000], dtype="<i2").tobytes()
+    reader = feed.reader()
+
+    feed.append(samples[:3])
+    first = reader.read()
+    feed.append(samples[3:])
+    second = reader.read()
+
+    assert (np.concatenate([first, second]) * 32768).round().astype(int).tolist() == [1000, -2000, 3000]
+
+
+def test_given_a_waiting_reader_when_the_take_halts_then_it_wakes():
+    feed = dictate.AudioFeed()
+    threading.Timer(0.05, feed.stop).start()
+    began = time.monotonic()
+
+    feed.reader().wait(10)
+
+    assert time.monotonic() - began < 2
+
+
+def test_given_two_readers_when_audio_arrives_then_each_reads_all_of_it():
+    feed = dictate.AudioFeed()
+    take, preview = feed.reader(), feed.reader()
+    feed.append(b"\1\0" * 10)
+
+    assert (take.read().size, preview.read().size, take.read().size) == (10, 10, 0)

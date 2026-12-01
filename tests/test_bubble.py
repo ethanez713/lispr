@@ -1,6 +1,3 @@
-import json
-from pathlib import Path
-
 from stt_button.bubble import Bubble, SharedBubble, words_from_tokens
 
 
@@ -36,31 +33,23 @@ def test_given_streaming_tokens_when_grouped_then_a_leading_space_starts_a_word(
     assert words == [("the", 1.0), ("reminder", 1.2), ("for", 1.7)]
 
 
-def test_given_updates_when_shared_then_the_file_holds_the_latest_text(tmp_path):
-    path = tmp_path / "t.bubble.json"
-    bubble = SharedBubble(path, min_interval_s=0)
+def test_given_updates_when_shared_then_each_change_is_sent_once():
+    sent = []
+    bubble = SharedBubble(lambda settled, preview: sent.append((settled, preview)), min_interval_s=0)
     bubble.preview([("hello", 0.5)])
     bubble.slice_landed(1.0, "Hello.")
+    bubble.flush()
     bubble.preview([("hello", 0.5), ("there", 1.5)])
 
-    assert json.loads(path.read_text()) == {"settled": "Hello.", "preview": "there"}
+    assert sent == [("", "hello"), ("Hello.", ""), ("Hello.", "there")]
 
 
-def test_given_the_file_is_held_open_when_a_write_collides_then_it_is_skipped_and_the_next_write_lands(tmp_path, monkeypatch):
-    path = tmp_path / "t.bubble.json"
-    bubble = SharedBubble(path, min_interval_s=0)
-    real_replace = Path.replace
-    refusals = []
+def test_given_previews_inside_the_interval_when_shared_then_only_the_flush_sends_the_latest():
+    sent = []
+    bubble = SharedBubble(lambda settled, preview: sent.append(preview), min_interval_s=60)
+    bubble.preview([("one", 0.5)])
+    bubble.preview([("one", 0.5), ("two", 1.5)])
+    assert sent == ["one"]
 
-    def replace_refused_once(self, target):
-        if not refusals:
-            refusals.append(target)
-            raise PermissionError(13, "Permission denied")
-        return real_replace(self, target)
-
-    monkeypatch.setattr(Path, "replace", replace_refused_once)
-    bubble.preview([("hello", 0.5)])
-    assert not path.exists()
-
-    bubble.preview([("hello", 0.5), ("there", 1.5)])
-    assert json.loads(path.read_text()) == {"settled": "", "preview": "hello there"}
+    bubble.flush()
+    assert sent == ["one", "one two"]

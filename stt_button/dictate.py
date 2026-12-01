@@ -1,84 +1,183 @@
 """WSL half of hotkey dictation. The Windows helper records the take; this cleans it up.
 
-    python -m stt_button.dictate start <pcm path>   # spawn a worker that follows a growing take
-    python -m stt_button.dictate stop               # ask the running worker to finish; print the text
-    python -m stt_button.dictate cancel             # ask the running worker to discard the take
-    python -m stt_button.dictate watch <takes dir>  # resident: start a worker for each <id>.start the helper writes
+    python -m stt_button.dictate serve         # one take on the socket at fd 0; systemd starts it
+    python -m stt_button.dictate replay <wav>  # dictate a 16 kHz mono wav through the running socket
 
-Stop, cancel and the result are files beside that take's pcm (<id>.stop, <id>.cancel,
-<id>.result.json). A second start for a pcm whose worker is already running reports started.
+systemd listens on 127.0.0.1:PORT and starts one worker per connection, so nothing runs between
+takes. A frame is one type byte, a 4-byte big-endian payload length, and the payload.
 
-Each command prints one JSON object: {"status": "started"}, {"status": "text", "text": ...},
-{"status": "cancelled"}, {"status": "idle"}, or {"status": "error", "error": ...}.
+    to the worker    H {"id": ..., "keep": bool}   first; keep false logs and stores no take
+                     A PCM16 mono audio
+                     S stop
+                     C cancel; closing the connection before S also cancels
+    from the worker  B {"settled": ..., "preview": ...}   the bubble
+                     R {"status": "text", "text": ...} or {"status": "error", "error": ...}
 
-The CLI imports nothing heavy, because the stop path is on the user's wait; numpy and the models
-load only in the worker, which starts while the user is still talking.
+numpy and the models load after the hello, so a stray connection costs next to nothing.
 """
 
 import json
-import os
-import subprocess
+import re
+import secrets
+import socket
+import struct
 import sys
+import threading
 import time
 import wave
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
 from stt_button import config
 
 DICTATION = config.REPO / "data" / "dictation"
-PIDFILE = DICTATION / "worker.pid"
-LOG = DICTATION / "log.jsonl"
+PORT = 47815
 SAMPLE_RATE = 16000
 KEEP_AUDIO_S = 600
-POLL_S = 0.05
-RESULT_TIMEOUT_S = 600
-# Windows refuses the rename while the helper has the result open; a short gap is enough.
-RESULT_REPLACE_ATTEMPTS = 50
-RESULT_REPLACE_PAUSE_S = 0.02
-# The helper enforces the take cap; this only stops a worker whose helper has gone away.
+# The helper enforces the take cap; this only stops a take whose helper never sends the stop.
 ORPHAN_GRACE_S = 30
-HEARTBEAT = ".watcher"
-HEARTBEAT_S = 2
+HELLO_TIMEOUT_S = 10
+# How long a finished worker waits for the helper to hang up: closing first can reset the
+# connection while the result is still unread.
+HANGUP_WAIT_S = 5
+HEADER = struct.Struct(">cI")
+MAX_FRAME = 1 << 20
+TAKE_ID = re.compile(r"\d{8}T\d{6}-[0-9a-f]{6}")
+REPLAY_FRAME_BYTES = 1600
+REPLAY_TIMEOUT_S = 600
 
 
-def take_files(pcm: Path) -> tuple[Path, Path, Path]:
-    """(stop flag, cancel flag, result) beside the pcm."""
-    return pcm.with_suffix(".stop"), pcm.with_suffix(".cancel"), pcm.with_suffix(".result.json")
+def frame(kind: bytes, payload: bytes = b"") -> bytes:
+    return HEADER.pack(kind, len(payload)) + payload
 
 
-def write_result(result: dict, path: Path) -> None:
-    partial = path.with_suffix(".tmp")
-    partial.write_text(json.dumps(result, ensure_ascii=False))
-    # Windows refuses the rename while the helper has the file open for a read.
-    for attempt in range(RESULT_REPLACE_ATTEMPTS):
-        try:
-            partial.replace(path)
-            return
-        except PermissionError:
-            if attempt == RESULT_REPLACE_ATTEMPTS - 1:
-                raise
-            time.sleep(RESULT_REPLACE_PAUSE_S)
-
-
-def take_result(path: Path) -> dict | None:
-    """Read and consume the finished take's result, if there is one."""
-    try:
-        result = json.loads(path.read_text())
-    except FileNotFoundError:
+def read_frame(stream) -> tuple[bytes, bytes] | None:
+    """The next (type, payload), or None once the other side has closed."""
+    header = stream.read(HEADER.size)
+    if len(header) < HEADER.size:
         return None
-    path.unlink(missing_ok=True)
-    return result
+    kind, length = HEADER.unpack(header)
+    if length > MAX_FRAME:
+        raise ValueError(f"frame of {length} bytes")
+    payload = stream.read(length)
+    return (kind, payload) if len(payload) == length else None
 
 
-def running_worker(pidfile: Path = PIDFILE) -> int | None:
+def read_hello(stream) -> tuple[str, bool]:
+    """(take id, keep). The id names files, so anything but the helper's own format is refused."""
+    first = read_frame(stream)
+    if first is None or first[0] != b"H":
+        raise ValueError("no hello")
+    hello = json.loads(first[1])
+    take_id = hello.get("id") if isinstance(hello, dict) else None
+    if not isinstance(take_id, str) or not TAKE_ID.fullmatch(take_id):
+        raise ValueError("bad take id")
+    return take_id, hello.get("keep", True) is not False
+
+
+class Channel:
+    """The worker's writes. The take and the preview thread both send."""
+
+    def __init__(self, sock: socket.socket):
+        self.sock = sock
+        self._lock = threading.Lock()
+
+    def send(self, kind: bytes, message: dict) -> None:
+        """A helper that has gone is not an error here: its hang-up cancels the take."""
+        data = frame(kind, json.dumps(message, ensure_ascii=False).encode())
+        with self._lock:
+            try:
+                self.sock.sendall(data)
+            except OSError:
+                pass
+
+    def bubble(self, settled: str, preview: str) -> None:
+        self.send(b"B", {"settled": settled, "preview": preview})
+
+
+class AudioFeed:
+    """The take's PCM16 as it arrives, and whether it has been stopped or cancelled."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.audio = bytearray()
+        self.stopped_at: float | None = None
+        self.cancelled = False
+
+    @property
+    def halted(self) -> bool:
+        return self.cancelled or self.stopped_at is not None
+
+    def append(self, data: bytes) -> None:
+        with self.changed:
+            if not self.halted:
+                self.audio += data
+                self.changed.notify_all()
+
+    def stop(self) -> None:
+        with self.changed:
+            if not self.halted:
+                self.stopped_at = time.monotonic()
+                self.changed.notify_all()
+
+    def cancel(self) -> None:
+        with self.changed:
+            self.cancelled = True
+            self.changed.notify_all()
+
+    def pcm(self) -> bytes:
+        with self.changed:
+            return bytes(self.audio[:len(self.audio) // 2 * 2])
+
+    def reader(self) -> "FeedReader":
+        return FeedReader(self)
+
+
+class FeedReader:
+    """One consumer's position in an AudioFeed."""
+
+    def __init__(self, feed: AudioFeed):
+        self.feed = feed
+        self.offset = 0
+
+    @property
+    def halted(self) -> bool:
+        return self.feed.halted
+
+    def read(self):
+        """The whole samples that arrived since the last read."""
+        import numpy as np
+
+        with self.feed.changed:
+            end = len(self.feed.audio) // 2 * 2
+            data = bytes(self.feed.audio[self.offset:end])
+        self.offset += len(data)
+        return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
+
+    def wait(self, timeout: float | None = None) -> None:
+        """Returns once there is a sample to read or the take has halted."""
+        with self.feed.changed:
+            self.feed.changed.wait_for(lambda: self.halted or len(self.feed.audio) - self.offset >= 2, timeout)
+
+
+def receive(stream, feed: AudioFeed) -> None:
+    """Runs until the helper hangs up. A cancel is honoured even after the stop."""
     try:
-        pid = int(pidfile.read_text())
-        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except (FileNotFoundError, ValueError):
-        return None
-    return pid if b"stt_button.dictate" in cmdline else None
+        while (message := read_frame(stream)) is not None:
+            kind, payload = message
+            if kind == b"A":
+                feed.append(payload)
+            elif kind == b"S":
+                feed.stop()
+            elif kind == b"C":
+                feed.cancel()
+    except (OSError, ValueError) as err:
+        print(f"connection: {type(err).__name__}: {err}", file=sys.stderr)
+    finally:
+        if feed.stopped_at is None:
+            feed.cancel()
 
 
 def retain(directory: Path, keep_s: float) -> list[Path]:
@@ -94,8 +193,7 @@ def retain(directory: Path, keep_s: float) -> list[Path]:
     return deleted
 
 
-def pcm_to_wav(pcm: Path, wav: Path) -> float:
-    data = pcm.read_bytes()
+def write_wav(data: bytes, wav: Path) -> float:
     data = data[:len(data) // 2 * 2]
     with wave.open(str(wav), "wb") as w:
         w.setnchannels(1)
@@ -105,66 +203,8 @@ def pcm_to_wav(pcm: Path, wav: Path) -> float:
     return len(data) / 2 / SAMPLE_RATE
 
 
-class PcmTail:
-    """Reads the whole samples appended to a raw s16le file since the last read."""
-
-    def __init__(self, path: Path):
-        self.path = path
-        self.offset = 0
-
-    def read(self):
-        import numpy as np
-
-        try:
-            with self.path.open("rb") as f:
-                f.seek(self.offset)
-                data = f.read()
-        except FileNotFoundError:
-            return np.zeros(0, dtype=np.float32)
-        data = data[:len(data) // 2 * 2]
-        self.offset += len(data)
-        return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768
-
-
-def release_take(pid: int, pidfile: Path = PIDFILE, flags: tuple[Path, ...] = ()) -> None:
-    """Mark the take closed, unless a newer take has already claimed the pidfile."""
-    try:
-        if int(pidfile.read_text()) != pid:
-            return
-    except (FileNotFoundError, ValueError):
-        pass
-    for path in (pidfile, *flags):
-        path.unlink(missing_ok=True)
-
-
-def stop_requested_at(flag: Path) -> float:
-    """When the stop was asked for, not when the worker noticed: an idle clean in progress delays the noticing."""
-    try:
-        return flag.stat().st_mtime
-    except FileNotFoundError:
-        return time.time()
-
-
-def pcm_from_cmdline(cmdline: bytes) -> Path | None:
-    args = cmdline.split(b"\0")
-    try:
-        work = args.index(b"_work")
-    except ValueError:
-        return None
-    if work + 1 >= len(args) or not args[work + 1]:
-        return None
-    return Path(os.fsdecode(args[work + 1]))
-
-
-def running_pcm(pidfile: Path = PIDFILE) -> Path | None:
-    """The pcm of the worker named by the pidfile, if that process is a dictate worker."""
-    pid = running_worker(pidfile)
-    if pid is None:
-        return None
-    try:
-        return pcm_from_cmdline(Path(f"/proc/{pid}/cmdline").read_bytes())
-    except FileNotFoundError:
-        return None
+def pcm_to_wav(pcm: Path, wav: Path) -> float:
+    return write_wav(pcm.read_bytes(), wav)
 
 
 class CleanerLoader:
@@ -175,8 +215,6 @@ class CleanerLoader:
     make(backend) -> a cleaner for "ollama" or "llama"."""
 
     def __init__(self, make: Callable[[str], object], wait_s: float):
-        import threading
-
         self.make = make
         self.wait_s = wait_s
         self.warm_ms: int | None = None
@@ -234,212 +272,168 @@ class CleanerLoader:
         if model is None:
             return
         self.backend = self.backend or model.backend
-        model.release()
+        try:
+            model.release()
+        except OSError as err:
+            # The take is kept either way; Ollama unloads the model itself after its keep-alive.
+            print(f"cleaner unload failed: {err}", file=sys.stderr)
 
 
-def work(pcm: Path) -> None:
-    import threading
-
+def load_recognizer():
     from stt_button.asr import Recognizer
-    from stt_button.bubble import SharedBubble
+
+    return Recognizer()
+
+
+def make_cleaner(backend: str):
     from stt_button.cleaner import Cleaner
-    from stt_button.live import LiveTake
+
+    return Cleaner(backend=backend)
+
+
+def start_preview(bubble, reader: FeedReader) -> None:
     from stt_button.preview import Preview
 
-    cfg = config.load()
-    take_id = pcm.stem
-    stop_flag, cancel_flag, result_path = take_files(pcm)
-    flags = (stop_flag, cancel_flag)
+    Preview(bubble, reader).start()
 
-    def halted() -> bool:
-        return stop_flag.exists() or cancel_flag.exists()
 
-    cleaner = CleanerLoader(lambda backend: Cleaner(backend=backend), cfg["stop_gpu_wait_s"])
+def work(take_id: str, keep: bool, feed: AudioFeed, channel: Channel, cfg: dict, directory: Path,
+         load_recognizer: Callable[[], object], make_cleaner: Callable[[str], object],
+         start_preview: Callable[[object, FeedReader], None]) -> None:
+    from stt_button.bubble import SharedBubble
+    from stt_button.live import LiveTake
 
+    cleaner = CleanerLoader(make_cleaner, cfg["stop_gpu_wait_s"])
     published = False
     try:
-        bubble = SharedBubble(pcm.with_suffix(".bubble.json"))
-        Preview(bubble, PcmTail(pcm).read, halted).start()
+        bubble = SharedBubble(channel.bubble)
+        start_preview(bubble, feed.reader())
         load_started = time.monotonic()
-        recognizer = Recognizer()
+        recognizer = load_recognizer()
         recognizer_load_ms = int((time.monotonic() - load_started) * 1000)
         live = LiveTake(recognizer, cleaner, cfg, bubble)
-        tail = PcmTail(pcm)
+        reader = feed.reader()
         deadline = time.monotonic() + cfg["take_cap_s"] + ORPHAN_GRACE_S
-        while not halted() and time.monotonic() < deadline:
-            live.feed(tail.read())
-            if not live.idle_step(tail.read, halted):
-                time.sleep(POLL_S)
-        stopped = stop_requested_at(stop_flag)
-        if cancel_flag.exists():
-            pcm.unlink(missing_ok=True)
-            bubble.path.unlink(missing_ok=True)
+        while not feed.halted and time.monotonic() < deadline:
+            live.feed(reader.read())
+            if not live.idle_step(reader.read, lambda: feed.halted):
+                reader.wait(max(0.0, deadline - time.monotonic()))
+        feed.stop()
+        if feed.cancelled:
             return
-        cleaner.stopped(time.monotonic() - max(0.0, time.time() - stopped))
+        cleaner.stopped(feed.stopped_at)
         live.mark_stop()
-        live.feed(tail.read())
+        live.feed(reader.read())
         result = live.finish()
+        if feed.cancelled:
+            return
         bubble.flush()
-        # Result, then the pidfile, then the cleaner. Unloading joins a load this take may not
-        # have used, and the paste must not wait on it; the unload can hit the next take's model.
-        write_result({"status": "text", "text": result.cleaned}, result_path)
+        channel.send(b"R", {"status": "text", "text": result.cleaned})
         published = True
-        stop_to_result_ms = int((time.time() - stopped) * 1000)
-        release_take(os.getpid(), flags=flags)
+        stop_to_result_ms = int((time.monotonic() - feed.stopped_at) * 1000)
+        # After the result: unloading joins a load this take may not have used, and the paste
+        # must not wait on it. The unload can hit the next take's model.
         cleaner.release()
-        bubble.path.unlink(missing_ok=True)
 
-        audio_s = pcm_to_wav(pcm, DICTATION / f"{take_id}.wav")
-        pcm.unlink()
-        retain(DICTATION, KEEP_AUDIO_S)
-        with LOG.open("a") as log:
-            log.write(json.dumps({
-                "id": take_id, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "audio_s": round(audio_s, 2), "asr_ms_after_stop": result.asr_ms_after_stop,
-                "clean_ms": live.clean_ms, "clean_ms_after_stop": result.clean_ms_after_stop,
-                "stop_to_result_ms": stop_to_result_ms, "clean_mode": result.clean_mode, "chunks": result.chunks,
-                "idle_cleans": result.idle_cleans, "idle_hits": result.idle_hits, "cue": result.cue,
-                "context_decodes": result.context_decodes, "context_fallbacks": result.context_fallbacks,
-                "drifts": result.drifts, "rejects": result.rejects, "corrections": result.corrections, "corrections_kept": result.corrections_kept,
-                "cleaner_backend": cleaner.backend, "cleaner_warm_ms": cleaner.warm_ms,
-                "recognizer_load_ms": recognizer_load_ms,
-                "raw": result.raw, "cleaned": result.cleaned,
-            }, ensure_ascii=False) + "\n")
+        data = feed.pcm()
+        if keep:
+            audio_s = write_wav(data, directory / f"{take_id}.wav")
+            retain(directory, KEEP_AUDIO_S)
+        else:
+            audio_s = len(data) / 2 / SAMPLE_RATE
+        record = {
+            "id": take_id, "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "audio_s": round(audio_s, 2), "asr_ms_after_stop": result.asr_ms_after_stop,
+            "clean_ms": live.clean_ms, "clean_ms_after_stop": result.clean_ms_after_stop,
+            "stop_to_result_ms": stop_to_result_ms, "clean_mode": result.clean_mode, "chunks": result.chunks,
+            "idle_cleans": result.idle_cleans, "idle_hits": result.idle_hits, "cue": result.cue,
+            "context_decodes": result.context_decodes, "context_fallbacks": result.context_fallbacks,
+            "drifts": result.drifts, "rejects": result.rejects, "corrections": result.corrections,
+            "corrections_kept": result.corrections_kept,
+            "cleaner_backend": cleaner.backend, "cleaner_warm_ms": cleaner.warm_ms,
+            "recognizer_load_ms": recognizer_load_ms,
+        }
+        if keep:
+            with (directory / "log.jsonl").open("a") as log:
+                log.write(json.dumps({**record, "raw": result.raw, "cleaned": result.cleaned},
+                                     ensure_ascii=False) + "\n")
+        else:
+            print(json.dumps(record), file=sys.stderr)
     except Exception as err:
         if not published:
-            write_result({"status": "error", "error": f"{type(err).__name__}: {err}"}, result_path)
+            channel.send(b"R", {"status": "error", "error": f"{type(err).__name__}: {err}"})
         raise
     finally:
-        # Pidfile before the unload, so the next take is not stuck behind this process's model.
-        release_take(os.getpid(), flags=flags)
         cleaner.release()
 
 
-def start_decision(requested: Path, running: Path | None) -> dict | None:
-    """What start returns without spawning, or None when it should spawn a worker.
-
-    A retry can follow a launch whose reply never arrived, and that worker is already on this pcm.
-    """
-    if running is None:
-        return None
-    if Path(running) == Path(requested):
-        return {"status": "started"}
-    return {"status": "error", "error": "a take is already open"}
-
-
-def start(pcm: str) -> dict:
-    requested = Path(pcm)
-    decision = start_decision(requested, running_pcm())
-    if decision is not None:
-        return decision
-    # Leave a stop or cancel that is already beside the pcm: the worker has not seen it yet.
-    with (DICTATION / "worker.err").open("a") as err:
-        worker = subprocess.Popen(
-            [sys.executable, "-m", "stt_button.dictate", "_work", pcm],
-            cwd=config.REPO, start_new_session=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-        )
-    PIDFILE.write_text(str(worker.pid))
-    return {"status": "started"}
-
-
-def claim_starts(directory: Path) -> list[Path]:
-    """The pcm of every <id>.start this call removed. Whoever removes the request owns the start."""
-    claimed = []
-    for entry in os.scandir(directory):
-        if not entry.name.endswith(".start"):
-            continue
-        try:
-            os.unlink(entry.path)
-        except (FileNotFoundError, PermissionError):
-            continue
-        claimed.append(Path(entry.path).with_suffix(".pcm"))
-    return claimed
-
-
-def serve_start(pcm: Path) -> None:
+def serve(sock: socket.socket, cfg: dict | None = None, directory: Path = DICTATION,
+          load_recognizer: Callable[[], object] = load_recognizer,
+          make_cleaner: Callable[[str], object] = make_cleaner,
+          start_preview: Callable[[object, FeedReader], None] = start_preview) -> None:
+    """One take on a connected socket."""
+    channel = Channel(sock)
+    stream = sock.makefile("rb")
+    sock.settimeout(HELLO_TIMEOUT_S)
     try:
-        result = start(str(pcm))
-    except Exception as err:
-        result = {"status": "error", "error": f"{type(err).__name__}: {err}"}
-    if result["status"] != "started":
-        write_result(result, take_files(pcm)[2])
-
-
-def reap_workers() -> None:
-    """Workers are this process's children; collect them as they finish."""
+        take_id, keep = read_hello(stream)
+    except (OSError, ValueError) as err:
+        channel.send(b"R", {"status": "error", "error": f"refused: {err}"})
+        return
+    sock.settimeout(None)
+    feed = AudioFeed()
+    receiver = threading.Thread(target=receive, args=(stream, feed), daemon=True)
+    receiver.start()
     try:
-        while os.waitpid(-1, os.WNOHANG)[0]:
-            pass
-    except ChildProcessError:
-        pass
+        work(take_id, keep, feed, channel, cfg or config.load(), directory,
+             load_recognizer, make_cleaner, start_preview)
+    finally:
+        with suppress(OSError):
+            sock.shutdown(socket.SHUT_WR)
+        receiver.join(HANGUP_WAIT_S)
 
 
-def watch_step(directory: Path, last_beat: float, now: float) -> float:
-    """One pass of the resident loop; returns when the heartbeat file was last touched."""
-    if now - last_beat >= HEARTBEAT_S:
-        (directory / HEARTBEAT).touch()
-        last_beat = now
-    for pcm in claim_starts(directory):
-        serve_start(pcm)
-    reap_workers()
-    return last_beat
+def replay(wav: Path, address: tuple[str, int] = ("127.0.0.1", PORT), pace: bool = True) -> dict:
+    """Dictates a wav as the helper would, at the speed it was spoken. The take is not kept."""
+    with wave.open(str(wav)) as w:
+        if (w.getframerate(), w.getnchannels(), w.getsampwidth()) != (SAMPLE_RATE, 1, 2):
+            raise ValueError(f"{wav} is not 16 kHz mono PCM16")
+        data = w.readframes(w.getnframes())
+    take_id = f"{datetime.now():%Y%m%dT%H%M%S}-{secrets.token_hex(3)}"
+    results: list[dict] = []
+    with socket.create_connection(address) as sock, sock.makefile("rb") as stream:
+        def listen() -> None:
+            while (message := read_frame(stream)) is not None:
+                if message[0] == b"R":
+                    results.append(json.loads(message[1]))
+                    return
 
-
-def watch(directory: Path) -> None:
-    last_beat = float("-inf")
-    while True:
-        try:
-            last_beat = watch_step(directory, last_beat, time.monotonic())
-        except Exception as err:
-            print(f"watch: {type(err).__name__}: {err}", file=sys.stderr, flush=True)
-        time.sleep(POLL_S)
-
-
-def stop() -> dict:
-    pcm = running_pcm()
-    if pcm is None:
-        return {"status": "error", "error": "no take was open; see data/dictation/worker.err"}
-    stop_flag, _, result_path = take_files(pcm)
-    stop_flag.touch()
-    deadline = time.monotonic() + RESULT_TIMEOUT_S
-    while time.monotonic() < deadline:
-        finished = take_result(result_path)
-        if finished is not None:
-            return finished
-        if running_pcm() is None and not result_path.exists():
-            stop_flag.unlink(missing_ok=True)
-            return {"status": "error", "error": "no take was open; see data/dictation/worker.err"}
-        time.sleep(POLL_S)
-    return {"status": "error", "error": "timed out waiting for the transcript"}
-
-
-def cancel() -> dict:
-    pcm = running_pcm()
-    if pcm is None:
-        return {"status": "idle"}
-    _, cancel_flag, _ = take_files(pcm)
-    cancel_flag.touch()
-    return {"status": "cancelled"}
+        listener = threading.Thread(target=listen, daemon=True)
+        listener.start()
+        sock.sendall(frame(b"H", json.dumps({"id": take_id, "keep": False}).encode()))
+        for at in range(0, len(data), REPLAY_FRAME_BYTES):
+            sock.sendall(frame(b"A", data[at:at + REPLAY_FRAME_BYTES]))
+            if pace:
+                time.sleep(REPLAY_FRAME_BYTES / 2 / SAMPLE_RATE)
+        stopped = time.monotonic()
+        sock.sendall(frame(b"S"))
+        listener.join(REPLAY_TIMEOUT_S)
+    if not results:
+        return {"status": "error", "error": "no result; see data/dictation/worker.err"}
+    return {**results[0], "stop_to_result_ms": int((time.monotonic() - stopped) * 1000)}
 
 
 def main(argv: list[str]) -> int:
-    DICTATION.mkdir(parents=True, exist_ok=True)
-    if argv[:1] == ["_work"] and len(argv) == 2:
-        work(Path(argv[1]))
+    if argv == ["serve"]:
+        DICTATION.mkdir(parents=True, exist_ok=True)
+        with socket.socket(fileno=0) as sock:
+            serve(sock)
         return 0
-    if argv[:1] == ["watch"] and len(argv) == 2:
-        watch(Path(argv[1]))
+    if argv[:1] == ["replay"] and len(argv) == 2:
+        print(json.dumps(replay(Path(argv[1])), ensure_ascii=False))
         return 0
-    if argv[:1] == ["start"] and len(argv) == 2:
-        result = start(argv[1])
-    elif argv in (["stop"], ["cancel"]):
-        result = stop() if argv == ["stop"] else cancel()
-    else:
-        print(__doc__, file=sys.stderr)
-        return 2
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
+    print(__doc__, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
