@@ -63,7 +63,7 @@ both timings.
 
 A take is 16 kHz mono PCM, at most five minutes (`take_cap_s` in `config/pipeline.json`). The recognizer is Parakeet Unified EN 0.6B, int8, through sherpa-onnx. The cleaner is S1-mini Q4_K_M through llama.cpp; on the phone that call is JNI (`android/app/src/main/cpp/cleaner_jni.cpp`). A streaming FastConformer draws the preview bubble and is not what gets inserted.
 
-The host library in `stt_button/` runs the same slicer, recognizer, and cleaner on a wav, so a model choice can be heard on this machine before anything is installed. Its cleaner is llama.cpp in-process (`Cleaner` in `stt_button/cleaner.py`). On Windows, `desktop/SttHotkey.cs` owns the hotkey (Ctrl+Alt+Space to take, again to paste, Ctrl+Alt+Shift+Space to cancel), the microphone, and the paste. `python -m stt_button.dictate` follows the growing recording through the same slicer and chunking; it cleans with the same GGUF on the local Ollama server and falls back to the in-process backend when Ollama does not answer.
+The host library in `stt_button/` runs the same slicer, recognizer, and cleaner on a wav, so a model choice can be heard on this machine before anything is installed. Its cleaner is llama.cpp in-process (`Cleaner` in `stt_button/cleaner.py`). On Windows, `desktop/SttHotkey.cs` owns the hotkey (Ctrl+Alt+Space to take, again to paste, Ctrl+Alt+Shift+Space to cancel), the microphone, and the paste. It streams each take over a loopback socket to a `stt_button.dictate` worker that systemd starts for that take alone. The worker runs the same slicer and chunking, and cleans with the same GGUF on the local Ollama server, or with the in-process backend when Ollama does not answer or is still loading at the stop.
 
 ## Design decisions
 
@@ -93,10 +93,10 @@ Weights go outside the repo. `STT_MODEL_DIR` points at that directory; `scripts/
 python -m pytest -q -m "not slow"
 python -m stt_button path/to.wav
 python -m stt_button.record --mode ramble
-python -m stt_button.dictate watch /path/to/takes
+python -m stt_button.dictate replay path/to/16khz-mono.wav   # through the installed socket; stores nothing
 ```
 
-`python -m stt_button` prints one JSON object with the raw text, the cleaned text, both timings, and the model names. `record` writes a take under `data/recordings/`. The desktop helper is built on Windows by `desktop/install.sh`, which compiles `desktop/SttHotkey.cs` with the `csc.exe` that ships with Windows and installs the WSL watcher.
+`python -m stt_button` prints one JSON object with the raw text, the cleaned text, both timings, and the model names. `record` writes a take under `data/recordings/`. The desktop helper is built on Windows by `desktop/install.sh`, which compiles `desktop/SttHotkey.cs` with the `csc.exe` that ships with Windows and installs the WSL socket units.
 
 The Android app is `android/`, package `com.ezhou.sttbutton`, minSdk 33, targetSdk 36. It needs an Android SDK and JDK 17. `./gradlew` is the build:
 
