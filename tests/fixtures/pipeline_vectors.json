@@ -511,6 +511,60 @@
    ]
   },
   {
+   "name": "preview_does_not_repeat_the_slice_end",
+   "events": [
+    [
+     "slice",
+     2.5,
+     "Send it to the doctor."
+    ],
+    [
+     "preview",
+     [
+      [
+       "doctor",
+       2.6
+      ],
+      [
+       "and",
+       3.0
+      ],
+      [
+       "wait",
+       3.4
+      ]
+     ]
+    ],
+    [
+     "preview",
+     [
+      [
+       "and",
+       3.0
+      ],
+      [
+       "wait",
+       3.4
+      ]
+     ]
+    ]
+   ],
+   "after_each": [
+    [
+     "Send it to the doctor.",
+     ""
+    ],
+    [
+     "Send it to the doctor.",
+     "and wait"
+    ],
+    [
+     "Send it to the doctor.",
+     "and wait"
+    ]
+   ]
+  },
+  {
    "name": "chunk_replaces_its_sentences",
    "events": [
     [

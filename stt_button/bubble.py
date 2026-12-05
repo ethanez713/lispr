@@ -7,7 +7,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from stt_button.asr import join_slices
+from stt_button.asr import drop_overlap, join_slices
 
 
 def words_from_tokens(tokens: list[str], timestamps: list[float]) -> list[tuple[str, float]]:
@@ -54,7 +54,7 @@ class Bubble:
         if remainder:
             blocks.append(remainder)
         preview = " ".join(w for w, t in self.hypothesis if t >= self.covered_s)
-        return "\n\n".join(blocks), preview
+        return "\n\n".join(blocks), drop_overlap(raw, preview)
 
 
 class SharedBubble(Bubble):

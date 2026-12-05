@@ -14,18 +14,24 @@ class BubbleText {
     private var hypothesis = emptyList<PreviewWord>()
     private var region = ""
     private var coveredS = 0.0
+    private var heard = ""
 
     fun preview(words: List<PreviewWord>) = update { hypothesis = words }
 
     /** The text of the take's region, which is the text the stop will insert. */
     fun region(text: String) = update { region = text }
 
-    /** Decodes have covered the audio up to [endS]. */
-    fun covered(endS: Double) = update { coveredS = maxOf(coveredS, endS) }
+    /** Decodes have covered the audio up to [endS]; [raw] is the text they heard. */
+    fun covered(endS: Double, raw: String) = update {
+        coveredS = maxOf(coveredS, endS)
+        heard = raw
+    }
 
     @Synchronized
-    fun text(): BubbleContent =
-        BubbleContent(region, hypothesis.filter { it.startS >= coveredS }.joinToString(" ") { it.text })
+    fun text(): BubbleContent {
+        val uncovered = hypothesis.filter { it.startS >= coveredS }.joinToString(" ") { it.text }
+        return BubbleContent(region, Pipeline.dropOverlap(heard, uncovered))
+    }
 
     private fun update(change: () -> Unit) {
         synchronized(this) { change() }

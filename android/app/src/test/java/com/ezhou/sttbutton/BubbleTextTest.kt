@@ -9,13 +9,17 @@ class BubbleTextTest {
     fun given_the_host_event_sequences_when_replayed_then_the_preview_words_after_each_event_match() {
         for (sequence in Fixtures.objects(Fixtures.vectors.getJSONArray("bubble"))) {
             val bubble = BubbleText()
+            val slices = mutableListOf<String>()
             val events = sequence.getJSONArray("events")
             val expected = sequence.getJSONArray("after_each")
             for (i in 0 until events.length()) {
                 val event = events.getJSONArray(i)
                 when (event.getString(0)) {
                     "preview" -> bubble.preview(words(event.getJSONArray(1)))
-                    "slice" -> bubble.covered(event.getDouble(1))
+                    "slice" -> {
+                        slices += event.getString(2)
+                        bubble.covered(event.getDouble(1), Pipeline.joinSlices(slices))
+                    }
                 }
                 val shown = bubble.text()
                 val want = expected.getJSONArray(i)
@@ -38,7 +42,7 @@ class BubbleTextTest {
         var calls = 0
         bubble.onChange = { calls++ }
         bubble.preview(emptyList())
-        bubble.covered(1.0)
+        bubble.covered(1.0, "")
         bubble.region("Hi.")
 
         assertEquals(3, calls)
@@ -49,7 +53,7 @@ class BubbleTextTest {
         val bubble = BubbleText()
         bubble.preview(listOf(PreviewWord("meet", 0.4), PreviewWord("at", 1.5), PreviewWord("noon", 2.1), PreviewWord("okay", 3.2)))
         bubble.region("Meet at noon.")
-        bubble.covered(2.5)
+        bubble.covered(2.5, "Meet at noon.")
 
         assertEquals("Meet at noon.", bubble.text().settled)
         assertEquals("okay", bubble.text().preview)

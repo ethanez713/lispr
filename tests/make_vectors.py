@@ -260,6 +260,11 @@ BUBBLE_SEQUENCES = {
         ["slice", 2.5, "Meet me at noon."],
         ["preview", [["meet", 0.4], ["me", 0.9], ["at", 1.5], ["noon", 2.1], ["okay", 3.2], ["thanks", 3.9]]],
     ],
+    "preview_does_not_repeat_the_slice_end": [
+        ["slice", 2.5, "Send it to the doctor."],
+        ["preview", [["doctor", 2.6], ["and", 3.0], ["wait", 3.4]]],
+        ["preview", [["and", 3.0], ["wait", 3.4]]],
+    ],
     "chunk_replaces_its_sentences": [
         ["slice", 10.0, "First thing. Second thing. Third thing."],
         ["chunk", "First thing. Second thing.", "1. First\n2. Second"],

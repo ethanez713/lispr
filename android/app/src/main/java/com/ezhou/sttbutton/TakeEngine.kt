@@ -122,7 +122,7 @@ class TakeEngine(
     var onText: ((String) -> Unit)? = null
 
     /** The end of the audio, in seconds, that decoded slices cover. */
-    var onCovered: ((Double) -> Unit)? = null
+    var onCovered: ((Double, String) -> Unit)? = null
 
     /** Something other than a job result may have changed what [next] returns. */
     var onWoken: (() -> Unit)? = null
@@ -592,7 +592,7 @@ class TakeEngine(
             if (decoded.fellBack) contextFallbacks++
             logAsr(job, slice, decoded, "filler", decoded.text, null)
             if (stopping) dropProvisional()
-            onCovered?.invoke(slice[1].toDouble() / Slicer.SAMPLE_RATE)
+            onCovered?.invoke(slice[1].toDouble() / Slicer.SAMPLE_RATE, raw)
             onText?.invoke(regionText())
             return
         }
@@ -653,7 +653,7 @@ class TakeEngine(
         logAsr(job, slice, decoded, if (decoded.fellBack) "fallback" else "applied", decoded.text, lagMs(slice[1], wrote))
         sliceLanded = true
         if (!Pipeline.skipsCleaner(raw, cfg, style)) prepareCleaner("text")
-        onCovered?.invoke(slice[1].toDouble() / Slicer.SAMPLE_RATE)
+        onCovered?.invoke(slice[1].toDouble() / Slicer.SAMPLE_RATE, raw)
         onText?.invoke(regionText())
     }
 
