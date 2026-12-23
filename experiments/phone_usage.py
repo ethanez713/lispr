@@ -1,4 +1,4 @@
-"""What dictation costs on the phone, from the edit log the app writes (plan 07).
+"""What dictation costs on the phone, from the edit log the app writes.
 
     adb exec-out run-as com.ezhou.sttbutton cat files/logs/edits.jsonl > edits.jsonl
     pyrun python -m experiments.phone_usage edits.jsonl [--capacity-mah 5000]

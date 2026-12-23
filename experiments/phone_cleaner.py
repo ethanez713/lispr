@@ -7,7 +7,7 @@
 prompt-lookup decoding: llama-speculative-simple with --spec-type ngram-simple, which drafts the
 tokens that followed the last n tokens' previous occurrence in the prompt, and keeps the prefix the
 model agrees with. The binaries and GGUF are staged in /data/local/tmp/llamacpp beforehand
-(plan 09 records the build). Prompts are rendered here by stt_button.cleaner.render_prompt.
+(llama.cpp cross-built with the NDK). Prompts are rendered here by stt_button.cleaner.render_prompt.
 """
 
 import argparse

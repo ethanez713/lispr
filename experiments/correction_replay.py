@@ -1,4 +1,4 @@
-"""Scores a candidate pipeline against what the user left in the field (plan 19).
+"""Scores a candidate pipeline against what the user left in the field.
 
     pyrun python -m experiments.correction_replay --logged
     pyrun python -m experiments.correction_replay --replay phone_replay.jsonl --name beam

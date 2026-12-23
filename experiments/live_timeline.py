@@ -3,7 +3,7 @@
     STT_MODEL_DIR=~/models/stt_button pyrun python -m experiments.live_timeline [--k 64 128 256]
 
 Each recording is cut into the design's 30 s slices and recognized on the host for its text; the
-times are the phone's, from the speeds measured in docs/plans/results/09 and 10:
+times are the phone's, from the speeds `phone_speeds.py` measured:
   as written  last slice recognized after stop, cleaner loaded, whole transcript cleaned.
   live        cleaner resident; whole-sentence chunks of >= K committed tokens are cleaned during
               the take; after stop the last slice is recognized and the uncleaned rest is cleaned.

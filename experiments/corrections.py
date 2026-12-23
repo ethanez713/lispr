@@ -1,4 +1,4 @@
-"""How much of what a take inserted the user left alone, from the edit log (plan 20).
+"""How much of what a take inserted the user left alone, from the edit log.
 
     pyrun python -m experiments.corrections [data/phone/edits.jsonl]
 

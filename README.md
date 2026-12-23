@@ -33,8 +33,8 @@ note for the capture.
   voice typing still works there.
 - **Cleans up speech.** "Thursday. No wait, Friday at three" becomes "Friday at three".
   A small language model does the editing, and its output is treated as untrusted: a
-  cleaned chunk that invents a link, a name or a number is thrown away and the words as
-  heard are used.
+  cleaned chunk that holds a link nobody spoke, or turns a name or number into a near
+  spelling of it, is thrown away and the words as heard are used.
 - **Stays local.** Parakeet for recognition, S1-mini for cleanup, both from pinned,
   hash-checked weights copied on over adb. The app cannot download anything.
 - **The same pipeline on a desktop.** A Python library runs the identical stages on a
@@ -67,7 +67,7 @@ The host library in `stt_button/` runs the same slicer, recognizer, and cleaner 
 
 ## Design decisions
 
-**One pipeline file, hashes for the weights.** `config/pipeline.json` holds the system prompt, the control line, the take cap, the slice length, the pause rule, the cleaner's chunk sizes, and the skip rule. The Python library reads it, and the Android build packages `config/` as an asset. `config/models.json` pins every download URL and sha256. The two runtimes then share one policy, and a weight change is a hash you can diff. The trade-off is that a clone has no weights: set `STT_MODEL_DIR` and run `scripts/fetch_models.py`. A missing file is an error. The app cannot download one.
+**One pipeline file, hashes for the weights.** `config/pipeline.json` holds the system prompt, the control line, the take cap, the slice length, the pause rule, the cleaner's chunk sizes, and the skip rule. The Python library reads it, and the Android build packages `config/` as an asset. `config/models.json` pins every download URL and sha256. The two runtimes then share one policy, and a weight change is a hash you can diff. The trade-off is that a clone has no weights: run `scripts/fetch_models.py` first (§ Build and run). A missing file is an error. The app cannot download one.
 
 **One vector file for Python and Kotlin.** `tests/make_vectors.py` writes `tests/fixtures/pipeline_vectors.json` from the Python implementation, using a Lehmer generator so both languages build the same samples. `tests/test_vectors.py` checks the file still matches the generator. The Android unit tests load that JSON as a resource (`android/app/build.gradle.kts` points the test source set at `tests/fixtures`). Slicing, chunk joins, spoken punctuation, and the untrusted-output rules have one specification. A behavior change updates the generator, and both suites follow it.
 
@@ -79,38 +79,52 @@ The host library in `stt_button/` runs the same slicer, recognizer, and cleaner 
 
 ## Build and run
 
+### Host library
+
 Python 3.12. From the repo root:
 
 ```sh
 python -m venv .venv
 . .venv/bin/activate
 pip install --require-hashes -r requirements.txt
-```
+python -m pytest -q -m "not slow"          # needs no models
 
-Weights go outside the repo. `STT_MODEL_DIR` points at that directory; `scripts/fetch_models.py` fills it and checks the hashes in `config/models.json`.
-
-```sh
-python -m pytest -q -m "not slow"
+export STT_MODEL_DIR=~/models/stt_button   # outside the repo
+python scripts/fetch_models.py unified fc-stream480 s1-mini
 python -m stt_button path/to.wav
-python -m stt_button.record --mode ramble
-python -m stt_button.dictate replay path/to/16khz-mono.wav   # through the installed socket; stores nothing
 ```
 
-`python -m stt_button` prints one JSON object with the raw text, the cleaned text, both timings, and the model names. `record` writes a take under `data/recordings/`. The desktop helper is built on Windows by `desktop/install.sh`, which compiles `desktop/SttHotkey.cs` with the `csc.exe` that ships with Windows and installs the WSL socket units.
+The three models take about 1.3 GB on disk. Without names, `fetch_models.py` also downloads the models the comparisons in `experiments/` use. `python -m stt_button` prints one JSON object with the raw text, the cleaned text, both timings, and the model names. `python -m stt_button.record --mode ramble` records a take from the microphone into `data/recordings/`; it reads WSLg's PulseAudio server, so it runs under WSL2 only.
 
-The Android app is `android/`, package `com.ezhou.sttbutton`, minSdk 33, targetSdk 36. It needs an Android SDK and JDK 17. `./gradlew` is the build:
+### Android app
+
+It needs JDK 17, an Android SDK with NDK 26.2.11394342 and CMake 3.22.1, and an arm64 phone on Android 13 or later whose CPU has the ARMv8.7 `i8mm` and `dotprod` instructions: the cleaner is compiled for them and crashes on an older core. Gboard is the keyboard it works with. In this order:
 
 ```sh
+git submodule update --init                # llama.cpp
+android/fetch_native.sh                    # sherpa-onnx's prebuilt arm64 libraries
 cd android
-./gradlew assembleDebug
-./gradlew testDebugUnitTest
+./gradlew testDebugUnitTest assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+./push_models.sh                           # copies the three models into the installed app
 ```
 
-`android/fetch_native.sh` downloads the sherpa-onnx v1.13.8 arm64 libraries (gitignored). `android/push_models.sh` copies the three phone models onto the device. The llama.cpp sources are the `android/third_party/llama.cpp` submodule.
+Then open the app, allow the microphone, and turn on its accessibility service. Android hides that switch for a sideloaded app until "Allow restricted settings" is chosen on the app's system page. The scripts in `android/` use the one phone attached; with several, set `ANDROID_SERIAL`, or `test.device.model` in `android/local.properties` to the model name `adb devices -l` shows.
+
+### Desktop dictation
+
+For Windows 11 with WSL2 and systemd. `desktop/install.sh`, run inside WSL, compiles `desktop/SttHotkey.cs` with the `csc.exe` that ships with Windows, starts it at login, and installs the socket units. The worker cleans on the CPU unless Ollama has the model under the name `config/pipeline.json` gives it:
+
+```sh
+printf 'FROM %s\nTEMPLATE {{ .Prompt }}\n' "$STT_MODEL_DIR/s1-mini/s1-mini-q4_k_m.gguf" > /tmp/Modelfile
+ollama create s1-mini-stt -f /tmp/Modelfile
+```
+
+`python -m stt_button.dictate replay path/to/16khz-mono.wav` sends a wav through the installed socket and stores nothing.
 
 ## Tests
 
-`python -m pytest -q -m "not slow"` is the default run. It does not need model files. It covers slicing, spoken punctuation, chunking, the untrusted-output rules, the shared vectors, the dictation file protocol, and the bubble. Tests marked `slow` call the models and skip when `STT_MODEL_DIR` is unset (`pyproject.toml`).
+`python -m pytest -q -m "not slow"` is the default run. It does not need model files. It covers slicing, spoken punctuation, chunking, the untrusted-output rules, the shared vectors, the dictation socket protocol, and the bubble. Tests marked `slow` call the models and skip when `STT_MODEL_DIR` is unset (`pyproject.toml`).
 
 `cd android && ./gradlew testDebugUnitTest` runs the JVM unit tests, including the same `pipeline_vectors.json` the Python suite checks. They do not load the recognizer or the cleaner.
 

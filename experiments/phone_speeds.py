@@ -8,7 +8,7 @@
 `stage` pushes, to /data/local/tmp/speeds:
 - sherpa-onnx 1.13.8's android-aarch64-termux-static binaries and the NDK r26c libc++_shared.so;
 - the int8 Unified and FastConformer 480 ms models;
-- llama.cpp b11264's llama-speculative-simple (built per plan 09) and the S1-mini GGUF;
+- llama.cpp b11264's llama-speculative-simple (cross-built with the NDK) and the S1-mini GGUF;
 - 2/5/10/30 s windows cut from m02 at 20 s;
 - r07's rendered cleaner prompt.
 
