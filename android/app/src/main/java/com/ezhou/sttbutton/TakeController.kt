@@ -17,6 +17,7 @@ import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -520,6 +521,10 @@ class TakeController(
     }
 
     fun logProcessExits() = ExitReasons.record(service, lines, logFile)
+
+    fun pruneLog() {
+        thread(name = "log-prune") { lines.prune(Instant.now()) }
+    }
 
     fun shutdown() {
         shutDown = true

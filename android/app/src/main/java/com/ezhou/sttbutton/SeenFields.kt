@@ -26,7 +26,7 @@ data class SeenField(
  */
 object SeenFields {
     fun read(file: File): List<SeenField> =
-        if (file.isFile) fromLines(file.readLines()) else emptyList()
+        fromLines(EditLog.recentLines(file))
 
     fun fromLines(lines: List<String>): List<SeenField> {
         val found = LinkedHashMap<Pair<String, String?>, SeenField>()

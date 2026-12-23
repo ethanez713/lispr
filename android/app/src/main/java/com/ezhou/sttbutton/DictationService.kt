@@ -54,6 +54,7 @@ class DictationService : AccessibilityService() {
         bubble = BubbleOverlay(this)
         controller = TakeController(this, overlay, bubble).also {
             it.logProcessExits()
+            it.pruneLog()
         }
         for (key in listOf(Settings.Secure.SELECTED_INPUT_METHOD_SUBTYPE, Settings.Secure.DEFAULT_INPUT_METHOD)) {
             contentResolver.registerContentObserver(Settings.Secure.getUriFor(key), false, imeObserver)

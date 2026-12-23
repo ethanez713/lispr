@@ -14,7 +14,7 @@ object RecentTakes {
     const val LIMIT = 10
 
     fun read(file: File, limit: Int = LIMIT): List<RecentTake> =
-        if (file.isFile) fromLines(file.readLines(), limit) else emptyList()
+        fromLines(EditLog.recentLines(file), limit)
 
     fun fromLines(lines: List<String>, limit: Int = LIMIT): List<RecentTake> {
         val found = ArrayList<Indexed>(lines.size)

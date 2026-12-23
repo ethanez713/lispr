@@ -27,8 +27,7 @@ object ExitReasons {
         val records = infos.map {
             ExitRecord(it.timestamp, reasonName(it.reason), it.status, it.importance, it.pss, it.rss, it.description)
         }
-        val lines = if (logFile.exists()) logFile.readLines() else emptyList()
-        for (exit in fresh(records, newestLogged(lines))) {
+        for (exit in fresh(records, newestLogged(EditLog.recentLines(logFile)))) {
             log.write("exit", "", "reason" to exit.reason, "status" to exit.status, "importance" to exit.importance,
                 "pss_kb" to exit.pssKb, "rss_kb" to exit.rssKb, "description" to exit.description,
                 tsMs = exit.timestampMs)
