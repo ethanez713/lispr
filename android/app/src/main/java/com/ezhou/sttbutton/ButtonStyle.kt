@@ -29,7 +29,7 @@ data class ButtonStyle(
         val rgb = when (mode) {
             ButtonMode.IDLE -> idleRgb
             ButtonMode.RECORDING -> recordingRgb
-            ButtonMode.BUSY, ButtonMode.CLEANING -> BUSY_RGB
+            ButtonMode.CLEANING -> CLEANING_RGB
             ButtonMode.FAILED -> FAILED_RGB
         }
         val alpha = if (pressed || mode == ButtonMode.FAILED) 255 else 255 * opacityPct / 100
@@ -38,7 +38,8 @@ data class ButtonStyle(
 
     fun save(prefs: SharedPreferences) {
         prefs.edit().putString(KEY_PLACEMENT, placement.name).putInt(KEY_SIZE, sizePct).putInt(KEY_OPACITY, opacityPct)
-            .putInt(KEY_GAP, gapPx)            .putInt(KEY_IDLE, idleRgb).putInt(KEY_RECORDING, recordingRgb).apply()
+            .putInt(KEY_GAP, gapPx)
+            .putInt(KEY_IDLE, idleRgb).putInt(KEY_RECORDING, recordingRgb).apply()
     }
 
     companion object {
@@ -47,7 +48,7 @@ data class ButtonStyle(
         val OPACITY_RANGE = 5..100
         val GAP_RANGE = 0..200
         val PRESETS = listOf(0x00BCD4, 0xE53935, 0x43A047, 0xFB8C00, 0x8E24AA, 0x1E88E5, 0xFDD835, 0x546E7A)
-        private const val BUSY_RGB = 0x9E9E9E
+        private const val CLEANING_RGB = 0x9E9E9E
         // Not a preset and not the user's idle or recording color: a failure has to stay recognizable.
         private const val FAILED_RGB = 0xFF5722
         private const val KEY_PLACEMENT = "style_placement"

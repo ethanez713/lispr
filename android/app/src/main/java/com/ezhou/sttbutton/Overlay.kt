@@ -19,7 +19,7 @@ import kotlin.math.hypot
  * so it has no FLAG_ALT_FOCUSABLE_IM: combined with FLAG_NOT_FOCUSABLE that flag would put it
  * behind the keyboard.
  */
-enum class ButtonMode { IDLE, RECORDING, BUSY, CLEANING, FAILED }
+enum class ButtonMode { IDLE, RECORDING, CLEANING, FAILED }
 
 class Overlay(
     private val context: Context,

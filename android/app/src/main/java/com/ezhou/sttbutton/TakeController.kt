@@ -34,7 +34,7 @@ class TakeController(
     private val service: DictationService,
     private val overlay: Overlay,
     private val bubble: BubbleOverlay,
-) : KeyboardHost {
+) {
     private val tag = DictationService.TAG
     private val handler = Handler(Looper.getMainLooper())
     private val configBytes = service.assets.open("pipeline.json").use { it.readBytes() }
@@ -55,7 +55,6 @@ class TakeController(
     private var tapField = TapField(
         Category.DEFAULT, cfg.styles.getValue(Category.DEFAULT), StyleSource.DEFAULT, null, null, null, null,
     )
-    private val returnedBy = HashMap<String, String?>()
     private val bubbleQueued = AtomicBoolean(false)
     private var tracker: FieldTracker? = null
 
@@ -64,9 +63,6 @@ class TakeController(
     private var parked: Models? = null
     private var shutDown = false
     private val releaseParked = Runnable { releaseParkedNow() }
-    private var stopKey: Bounds? = null
-    private var panelHeight = 0
-    private var panelBusy = false
 
     private class Run(
         val take: Take, val models: Models, val engine: TakeEngine, val driver: TakeDriver, val recorder: Recorder,
@@ -103,9 +99,6 @@ class TakeController(
     private class Placement(val field: AccessibilityNodeInfo?, val fieldText: String?, val body: String)
 
     private val open: TakeSession? get() = session?.takeIf { !it.ended }
-
-    /** True while the take's own keyboard is up or coming, so a keyboard setting change is not the user leaving English. */
-    val swapHoldsTake: Boolean get() = session?.holdsTake == true
 
     /** The open take's state for the trace log, NONE between takes. */
     val stateName: String get() = open?.take?.state?.name ?: "NONE"
@@ -195,25 +188,6 @@ class TakeController(
         if (checkNotNull(run.fieldId).leftBy(session, restarting)) run.engine.detach() else onFieldChanged()
     }
 
-    override fun stopKeyTapped() {
-        open?.let { dispatch(it, TakeEvent.Tap(micGranted())) }
-    }
-
-    override fun viewStarted() {
-        val current = open
-        if (current == null) service.swapper.returnKeyboard() else dispatch(current, TakeEvent.ViewStarted)
-    }
-
-    override fun viewFinished() {
-        open?.let { dispatch(it, TakeEvent.ViewFinished) }
-    }
-
-    override fun inputStartedOnExcludedField() {
-        open?.let { dispatch(it, TakeEvent.ExcludedField) }
-    }
-
-    override fun panel() = PanelState(stopKey, panelHeight, panelBusy, service.swapper.stranded)
-
     private fun dispatch(current: TakeSession, event: TakeEvent) {
         val run = runs[current]
         for (effect in current.on(event)) execute(current, run, effect)
@@ -222,7 +196,6 @@ class TakeController(
     private fun execute(current: TakeSession, run: Run?, effect: TakeEffect) {
         when (effect) {
             TakeEffect.StartTake -> startTake(current)
-            TakeEffect.AskSwap -> askSwap(current)
             TakeEffect.StopRecorder -> run?.let(::stopRecorder)
             TakeEffect.StopEngine -> run?.let { stopEngine(current, it) }
             TakeEffect.StartRecorder -> run?.let { startRecorder(current, it) }
@@ -231,20 +204,11 @@ class TakeController(
                 postProvisional(it)
             }
             TakeEffect.CancelCleaner -> run?.models?.cleaner()?.cancel()
-            is TakeEffect.ReturnKeyboard -> {
-                val method = service.swapper.returnKeyboard()
-                if (!effect.stranded) returnedBy[current.take.id] = method
-            }
-            TakeEffect.WriteImeLine -> writeImeLine(current.take.id, returnedBy.remove(current.take.id))
             TakeEffect.ShowBubble -> {
                 bubble.show()
                 scheduleBubble()
             }
             TakeEffect.HideBubble -> bubble.hide()
-            is TakeEffect.PanelBusy -> {
-                panelBusy = effect.busy
-                ImeLink.current?.refreshPanel()
-            }
             is TakeEffect.SetButton -> overlay.setMode(effect.mode)
             TakeEffect.Recheck -> service.recheck()
             is TakeEffect.Insert -> run?.let { insert(current, it, effect.trigger) }
@@ -360,17 +324,6 @@ class TakeController(
         val text = surrounding.text?.toString().orEmpty()
         return FieldRead.classify(surrounding.offset, surrounding.selectionStart, surrounding.selectionEnd, text.length) to surrounding.offset
     }
-
-    private fun askSwap(current: TakeSession) {
-        service.swapper.clearStranded()
-        panelBusy = false
-        panelHeight = service.rememberedImeHeight() ?: 0
-        stopKey = StopKeyPlacement.inPanel(overlay.lastShown, overlay.screen().bottom, panelHeightPx())
-        dispatch(current, TakeEvent.SwapAsked(service.swapper.begin(SystemClock.uptimeMillis())))
-    }
-
-    private fun panelHeightPx(): Int =
-        panelHeight.takeIf { it > 0 } ?: (TakePanel.DEFAULT_HEIGHT_DP * service.resources.displayMetrics.density).toInt()
 
     private fun stopRecorder(run: Run) {
         media.resume()
@@ -510,7 +463,7 @@ class TakeController(
             "idle_cleans" to result.idleCleans, "idle_hits" to result.idleHits, "cue" to result.cue,
             "context_decodes" to result.contextDecodes, "context_fallbacks" to result.contextFallbacks, "drifts" to result.drifts, "rejects" to result.rejects,
             "corrections" to result.corrections, "corrections_kept" to result.correctionsKept,
-            *current.endingFields(trigger), *swapFields(current), "a11y_conn" to service.a11yConnection(),
+            *current.endingFields(trigger),
             "asr_ms_after_stop" to result.asrMsAfterStop, "clean_ms_after_stop" to result.cleanMsAfterStop,
             "settle" to result.settle, "settle_ms" to result.settleMs, "settle_windows" to result.settleWindows,
             "stop_to_insert_ms" to SystemClock.elapsedRealtime() - run.stoppedAtMs,
@@ -537,7 +490,7 @@ class TakeController(
             "idle_cleans" to result.idleCleans, "idle_hits" to result.idleHits, "cue" to result.cue,
             "context_decodes" to result.contextDecodes, "context_fallbacks" to result.contextFallbacks, "drifts" to result.drifts, "rejects" to result.rejects,
             "corrections" to result.corrections, "corrections_kept" to result.correctionsKept,
-            *current.endingFields(trigger), *swapFields(current), "a11y_conn" to service.a11yConnection(),
+            *current.endingFields(trigger),
             "asr_ms_after_stop" to result.asrMsAfterStop, "clean_ms_after_stop" to result.cleanMsAfterStop,
             "settle" to result.settle, "settle_ms" to result.settleMs, "settle_windows" to result.settleWindows,
             "stop_to_insert_ms" to SystemClock.elapsedRealtime() - run.stoppedAtMs,
@@ -568,7 +521,7 @@ class TakeController(
             "raw" to result.raw, "text" to clip, "unwritten_chars" to clip.length.takeIf { run.detached },
             "clean_mode" to result.cleanMode, "clean_policy" to run.engine.policyName,
             "audio_ms" to result.audioMs, "zero_ms" to run.level.zeroMs, "peak_dbfs" to run.level.peakDbfs,
-            *swapFields(current), *run.cost.lap().toTypedArray())
+            *run.cost.lap().toTypedArray())
     }
 
     private fun logDiscard(current: TakeSession, run: Run, reason: DiscardReason, trigger: String?) {
@@ -576,7 +529,7 @@ class TakeController(
         log.write(
             "discard", run.take.id, "reason" to reason.logName, *current.endingFields(trigger), "clean_policy" to run.engine.policyName,
             "audio_ms" to run.level.audioMs, "zero_ms" to run.level.zeroMs, "peak_dbfs" to run.level.peakDbfs,
-            *swapFields(current), *run.cost.lap().toTypedArray(),
+            *run.cost.lap().toTypedArray(),
         )
     }
 
@@ -594,15 +547,6 @@ class TakeController(
         current.noteTextTiming(run.engine.provisionalWrites, first)
     }
 
-    private fun swapFields(current: TakeSession): Array<Pair<String, Any?>> =
-        arrayOf("ime_swap" to current.swap.logName, "ime_swap_ms" to current.swap.swapMs)
-
-    private fun writeImeLine(takeId: String, method: String?) {
-        val (returnMs, subtypeOk) = service.swapper.returnReport()
-        log.write("ime", takeId, "ime_return" to (method ?: "failed"), "ime_return_ms" to returnMs,
-            "ime_subtype_ok" to subtypeOk, "ime_height_delta_px" to service.imeHeightDelta())
-    }
-
     private fun track(take: Take, field: AccessibilityNodeInfo, landed: String?, caretAfter: Int?, span: Span? = null) {
         val existing = tracker
         if (existing != null && existing.takeId == take.id) existing.refresh(inserter.textOf(field))
@@ -616,8 +560,6 @@ class TakeController(
         bubble.hide()
         runs.remove(current)
         media.resume()
-        panelBusy = false
-        ImeLink.current?.refreshPanel()
         service.stopService(Intent(service, RecordingService::class.java))
     }
 

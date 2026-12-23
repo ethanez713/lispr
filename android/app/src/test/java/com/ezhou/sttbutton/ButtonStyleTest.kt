@@ -33,15 +33,13 @@ class ButtonStyleTest {
     }
 
     @Test
-    fun given_an_opacity_when_colored_then_it_is_the_alpha_except_while_pressed_or_busy_grey() {
+    fun given_an_opacity_when_colored_then_it_is_the_alpha_except_while_pressed() {
         val style = ButtonStyle(opacityPct = 40, idleRgb = 0x112233, recordingRgb = 0x445566)
 
         assertEquals(0x66112233, style.color(ButtonMode.IDLE))
         assertEquals(0x66445566, style.color(ButtonMode.RECORDING))
         assertEquals(0xFF112233.toInt(), style.color(ButtonMode.IDLE, pressed = true))
-        assertEquals(0x669E9E9E, style.color(ButtonMode.BUSY))
-        assertEquals(style.color(ButtonMode.BUSY), style.color(ButtonMode.CLEANING))
-        assertEquals(style.color(ButtonMode.BUSY, pressed = true), style.color(ButtonMode.CLEANING, pressed = true))
+        assertEquals(0x669E9E9E, style.color(ButtonMode.CLEANING))
     }
 
     @Test
