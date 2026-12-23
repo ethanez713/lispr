@@ -42,7 +42,7 @@ class TakeController(
     private val configId by lazy {
         ConfigId.of(configBytes, ModelFiles.required.map { it to File(service.filesDir, it).length() })
     }
-    private val log = EditLog(File(service.filesDir, "logs/edits.jsonl"))
+    private val log = EditLog(File(service.filesDir, "logs/edits.jsonl")) { Log.e(tag, "edit log line lost", it) }
     private val audio = service.getSystemService(AudioManager::class.java)
     private val media = MediaPause(AndroidFocusPort(audio))
     private val inserter = Inserter(service)
