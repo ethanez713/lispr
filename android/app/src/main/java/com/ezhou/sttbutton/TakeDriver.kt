@@ -4,6 +4,25 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/** The thread a [TakeDriver] runs its engine on. */
+interface Poster {
+    val isCurrent: Boolean
+    fun post(task: Runnable)
+    fun postDelayed(task: Runnable, delayMs: Long)
+    fun remove(task: Runnable)
+    fun nowMs(): Long
+}
+
+class MainPoster : Poster {
+    private val handler = Handler(Looper.getMainLooper())
+    override val isCurrent get() = Looper.myLooper() == handler.looper
+    override fun post(task: Runnable) { handler.post(task) }
+    override fun postDelayed(task: Runnable, delayMs: Long) { handler.postDelayed(task, delayMs) }
+    override fun remove(task: Runnable) = handler.removeCallbacks(task)
+    override fun nowMs() = SystemClock.uptimeMillis()
+}
 
 /**
  * Runs a [TakeEngine] on the main thread: asks it for a job, hands [Job.run] to [worker], applies the
@@ -19,9 +38,10 @@ class TakeDriver(
     private val onError: (Throwable) -> Unit,
     private val onTick: () -> Unit = {},
     private val tickMs: Long = TICK_MS,
-    private val main: Handler = Handler(Looper.getMainLooper()),
+    private val main: Poster = MainPoster(),
 ) {
     private val queued = AtomicBoolean(false)
+    private val stopRequest = AtomicInteger(0)
     @Volatile private var running = false
     private var ended = false
     private var parked = false
@@ -78,9 +98,11 @@ class TakeDriver(
         }
     }
 
-    /** Any thread: the take stops, what is left is recognized and cleaned, and [onDone] follows. */
+    /** Any thread: the take stops, what is left is recognized and cleaned, and [onDone] follows. A [resume] before the stop has run calls it off. */
     fun stop() {
+        val request = stopRequest.incrementAndGet()
         main.post {
+            if (ended || request != stopRequest.get()) return@post
             engine.markStop()
             engine.stop()
             pump()
@@ -89,19 +111,20 @@ class TakeDriver(
 
     /** Any thread. Undoes [stop] so the open take keeps going; a clean already in flight is dropped when it returns. */
     fun resume() {
-        if (Looper.myLooper() == main.looper) applyResume() else main.post(::applyResume)
+        stopRequest.incrementAndGet()
+        if (main.isCurrent) applyResume() else main.post(::applyResume)
     }
 
     /** Nothing more is asked of the engine; [onSettled] runs on the main thread once no job is in flight. */
     fun abandon(onSettled: () -> Unit) {
-        if (Looper.myLooper() == main.looper) park(onSettled) else main.post { park(onSettled) }
+        if (main.isCurrent) park(onSettled) else main.post { park(onSettled) }
     }
 
     private fun park(onSettled: () -> Unit) {
         if (parked) return
         parked = true
         ended = true
-        main.removeCallbacks(tick)
+        main.remove(tick)
         if (running) settled = onSettled else onSettled()
     }
 
@@ -125,12 +148,12 @@ class TakeDriver(
             noteWritesHeld()
             waiting?.let { (job, outcome) ->
                 if (engine.writesHeld()) {
-                    if (heldSince == 0L) heldSince = SystemClock.uptimeMillis()
+                    if (heldSince == 0L) heldSince = main.nowMs()
                     return
                 }
                 if (heldSince != 0L) {
                     heldWrites++
-                    heldMaxMs = maxOf(heldMaxMs, SystemClock.uptimeMillis() - heldSince)
+                    heldMaxMs = maxOf(heldMaxMs, main.nowMs() - heldSince)
                     heldSince = 0L
                 }
                 waiting = null
@@ -168,13 +191,13 @@ class TakeDriver(
     private fun finishNow() {
         if (ended) return
         ended = true
-        main.removeCallbacks(tick)
+        main.remove(tick)
         onDone(engine.result())
     }
 
     private fun fail(e: Throwable) {
         ended = true
-        main.removeCallbacks(tick)
+        main.remove(tick)
         onError(e)
     }
 
