@@ -72,6 +72,7 @@ class HotkeyWindow : Form {
     const int TAKE_CAP_MS = 300 * 1000;
     const int RESULT_TIMEOUT_MS = 600 * 1000;
     const int START_TRIES = 4;
+    const int REFOCUS_MS = 300;
     // Long enough for Claude Code to have collapsed the first paste into its placeholder.
     const int PASTE_AGAIN_MS = 400;
     // Claude Code titles its terminal "<glyph> <topic>", and claude-autoresume swaps the glyph for any session's state
@@ -103,8 +104,8 @@ class HotkeyWindow : Form {
         media = new MediaSessions(Log);
         Directory.CreateDirectory(takesDir);
         CreateHandle();
-        RegisterHotKey(Handle, TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE);
-        RegisterHotKey(Handle, CANCEL, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE);
+        Claim(TOGGLE, MOD_CONTROL | MOD_ALT, "Ctrl+Alt+Space");
+        Claim(CANCEL, MOD_CONTROL | MOD_ALT | MOD_SHIFT, "Ctrl+Alt+Shift+Space");
         capTimer.Tick += (s, e) => { if (takePath != null) Stop(); };
         micIdleTimer.Tick += (s, e) => { micIdleTimer.Stop(); mic.Close(); Log("mic closed after idle"); };
         resultTimeout.Tick += (s, e) => {
@@ -112,6 +113,12 @@ class HotkeyWindow : Form {
             link.Cancel();
             Finish(TakeLink.ErrorResult("timed out waiting for the transcript"));
         };
+    }
+
+    void Claim(int id, uint modifiers, string name) {
+        if (RegisterHotKey(Handle, id, modifiers | MOD_NOREPEAT, VK_SPACE)) return;
+        Log("hotkey taken by another program: " + name);
+        indicator.Flash("\u26A0 " + name + " is taken by another program");
     }
 
     protected override void SetVisibleCore(bool value) { base.SetVisibleCore(false); }
@@ -142,6 +149,8 @@ class HotkeyWindow : Form {
             mic.BeginTake(path, opened.Audio);
             Log("take started warm=" + warm);
         } catch (Exception e) {
+            mic.EndTake();
+            if (mic.IsOpen) micIdleTimer.Start();
             Log("mic failed: " + e);
             indicator.Flash("⚠ microphone: " + e.Message);
             return;
@@ -251,16 +260,18 @@ class HotkeyWindow : Form {
             indicator.Flash("⚠ " + (Field(result, "error") ?? status));
             return;
         }
-        Delete(path);
         if (string.IsNullOrEmpty(text)) {
+            Delete(path);
             indicator.Flash("No speech heard");
             return;
         }
         indicator.Hide();
         try {
             Paste(text);
+            Delete(path);
         } catch (Exception e) {
             Log("paste failed: " + e);
+            Log("kept recording " + path);
             indicator.Flash("⚠ paste failed: " + e.Message);
         }
     }
@@ -292,21 +303,24 @@ class HotkeyWindow : Form {
         return result != null && result.TryGetValue(key, out value) && value != null ? value.ToString() : null;
     }
 
+    // Puts the text on the clipboard, and into the window the take was started in if that has focus again.
     void Paste(string text) {
-        if (string.IsNullOrEmpty(text)) return;
         Clipboard.SetText(text);
         // Sending Ctrl+V while the hotkey's Ctrl/Alt/Shift are still held would type Ctrl+Alt+V.
         while (Held(VK_CONTROL) || Held(VK_MENU) || Held(VK_SHIFT)) Thread.Sleep(20);
-        bool refocused = false;
-        if (target != IntPtr.Zero && GetForegroundWindow() != target) refocused = SetForegroundWindow(target);
+        if (!Refocus()) {
+            Log("paste withheld target=" + ProcessName(target) + " foreground=" + ProcessName(GetForegroundWindow()));
+            indicator.Flash("\u26A0 The window lost focus; the text is on the clipboard");
+            return;
+        }
         // Windows Terminal here has Ctrl+V unbound, so a plain Ctrl+V reaches Claude Code, which reads the clipboard
         // through two powershell.exe launches; Ctrl+Shift+V is read by the terminal itself, at once.
         bool terminal = ProcessName(target) == "WindowsTerminal";
         string title = terminal ? WindowTitle(target) : "";
         bool again = terminal && IsClaudeCode(title) && ClaudeCollapses(text);
         uint sent = SendChord(terminal);
-        Log(string.Format("paste target={0} refocused={1} foreground={2} chord={3} sent={4} claude={5} pastes={6} glyph={7}",
-            ProcessName(target), refocused, ProcessName(GetForegroundWindow()), terminal ? "ctrl+shift+v" : "ctrl+v",
+        Log(string.Format("paste target={0} chord={1} sent={2} claude={3} pastes={4} glyph={5}",
+            ProcessName(target), terminal ? "ctrl+shift+v" : "ctrl+v",
             sent == 0 ? "blocked" : "ok", again, again ? 2 : 1,
             title.Length > 0 ? "U+" + ((int)title[0]).ToString("X4") : "-"));
         if (sent == 0) indicator.Flash("\u26A0 Paste was blocked; the text is on the clipboard");
@@ -321,6 +335,14 @@ class HotkeyWindow : Form {
             Log("paste again focused=" + focused);
         };
         second.Start();
+    }
+
+    // Windows may refuse the switch, and one it grants takes a moment. Keys sent before then go to another window.
+    bool Refocus() {
+        if (target == IntPtr.Zero) return false;
+        if (GetForegroundWindow() != target) SetForegroundWindow(target);
+        for (int waited = 0; waited < REFOCUS_MS && GetForegroundWindow() != target; waited += 20) Thread.Sleep(20);
+        return GetForegroundWindow() == target;
     }
 
     // Returns 0 when Windows rejected the input, else the number of events sent.
@@ -715,18 +737,28 @@ class Mic {
     }
 
     void Record(byte[] chunk) {
-        take.Write(chunk, 0, chunk.Length);
-        take.Flush();
         send(chunk);
+        if (take == null) return;
+        try {
+            take.Write(chunk, 0, chunk.Length);
+            take.Flush();
+        } catch (IOException) {
+            // A full disk loses the copy a failed take is recovered from, not the take.
+            CloseFile();
+        }
     }
 
     public void EndTake() {
         lock (sync) {
-            if (take == null) return;
-            take.Dispose();
-            take = null;
+            CloseFile();
             send = null;
         }
+    }
+
+    void CloseFile() {
+        FileStream file = take;
+        take = null;
+        try { if (file != null) file.Dispose(); } catch (IOException) { }
     }
 
     public void Close() {
@@ -773,7 +805,7 @@ class Mic {
 
     void Consume(byte[] chunk) {
         lock (sync) {
-            if (take != null) Record(chunk);
+            if (send != null) Record(chunk);
             preRoll.Enqueue(chunk);
             preRollBytes += chunk.Length;
             while (preRollBytes - preRoll.Peek().Length >= PRE_ROLL_BYTES) preRollBytes -= preRoll.Dequeue().Length;
