@@ -31,11 +31,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+        with:
+          submodules: true
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
-      - name: Unit tests
+      - name: Fetch the sherpa-onnx libraries
+        run: android/fetch_native.sh
+      - name: Unit tests, lint and native build
         working-directory: android
-        run: ./gradlew --no-daemon testDebugUnitTest
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+      - name: Compile the hotkey helper
+        working-directory: desktop
+        shell: cmd
+        run: >-
+          C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /out:%RUNNER_TEMP%\SttHotkey.exe
+          /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll
+          /r:C:\Windows\System32\WinMetadata\Windows.Media.winmd /r:C:\Windows\System32\WinMetadata\Windows.Foundation.winmd
+          /r:System.Runtime.dll /r:System.Threading.Tasks.dll SttHotkey.cs
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0 # v6.0.3
+      - name: shellcheck
+        run: git ls-files '*.sh' | xargs shellcheck --severity=warning --exclude=SC1090
