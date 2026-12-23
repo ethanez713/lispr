@@ -166,7 +166,22 @@ SPOKEN_TEXTS = [
     "mount the dash cam",
     "a hyphen",
     "slash",
+    "Can you fix that question mark",
     "",
+]
+
+# Everyday sentences that look like a command or a correction and are neither: each must come back unchanged.
+ORDINARY_TEXTS = [
+    "We do not do refunds on sale items.",
+    "I do not do that anymore",
+    "If you do not do it I will",
+    "I will not, will I?",
+    "Whether or not or when",
+    "It is not. It is late.",
+    "You can not you can but you should",
+    "We launched a new line of shoes",
+    "There's a question mark over the budget",
+    "Start the new paragraph with a verb",
 ]
 
 SYNTHETIC_NAMES = [["acme park", "Acme Park"], ["zorbo", "Zorbo Labs"]]
@@ -458,7 +473,7 @@ def whole_chunk_vectors() -> list[dict]:
 
 
 def spoken_vectors() -> list[dict]:
-    rows = [{"text": text, "spoken": spoken_punctuation(text)} for text in SPOKEN_TEXTS]
+    rows = [{"text": text, "spoken": spoken_punctuation(text)} for text in SPOKEN_TEXTS + ORDINARY_TEXTS]
     cases = [
         ("in acme park, ohio", SYNTHETIC_NAMES, "in Acme Park, ohio"),
         ("acme, ohio", SYNTHETIC_NAMES, "acme, ohio"),

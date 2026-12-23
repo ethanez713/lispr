@@ -9,6 +9,14 @@ object Spoken {
     // Android's ICU regex rejects the Unicode-class inline flag; \p{Z} gives the JVM the Unicode spaces Python's \S excludes.
     private val TOKEN_SPAN = Regex("[^\\s\\p{Z}]+")
     private const val RESTATEMENT_MAX_WORDS = 4
+    // "We do not do refunds" and "It is not. It is late." repeat grammar, not a phrase the speaker is correcting.
+    private val FUNCTION_WORDS = setOf(
+        "i", "you", "he", "she", "it", "we", "they", "me", "him", "her", "us", "them", "this", "that", "these", "those", "there",
+        "a", "an", "the", "and", "or", "but", "nor", "if", "so", "as", "than", "to",
+        "am", "is", "are", "was", "were", "be", "been", "being", "do", "does", "did", "has", "have", "had",
+        "will", "would", "can", "could", "shall", "should", "may", "might", "must",
+        "what", "who", "which", "when", "where", "why", "how", "whether",
+    )
     private val FIRST_PERSON = setOf("i", "i'm", "i'll", "i've", "i'd")
     private val SENTENCE_ENDS = setOf('.', '?', '!')
 
@@ -38,6 +46,9 @@ object Spoken {
     private val JOINER_KINDS = JOINERS.values.toSet()
     // "a dash of salt" and "the hyphen" name the mark, and "dash cam" is a thing.
     private val DETERMINERS = setOf("a", "an", "the", "my", "your", "our", "this", "that")
+    // "A new line of shoes" and "a question mark over it" are nouns. "This" and "that" are left out: they end questions.
+    private val NOUN_DETERMINERS = DETERMINERS - setOf("this", "that")
+    private val NOUN_KINDS = setOf("mark", "nl")
     private val DASHED_NOUNS = setOf("cam", "cams", "board")
     private val MARK_ECHO = Regex("(?i)(?<=\\w)(?:/\\s*(?=slash\\b)|-(?=hyphen\\b))")
     // "quote unquote or …" names the command rather than quoting the next word.
@@ -85,12 +96,14 @@ object Spoken {
             return second.size == size && first == second && "" !in first && "not" !in first
         }
 
+        fun namesSomething(start: Int, size: Int) = cores.subList(start, start + size).any { it !in FUNCTION_WORDS }
+
         for ((at, core) in cores.withIndex()) {
             if (core != "not") continue
             for (size in RESTATEMENT_MAX_WORDS downTo 1) {
                 var start = at - size
                 val replacement = at + size + 1
-                if (start < 0 || replacement >= words.size || !repeats(start, at + 1, size)) continue
+                if (start < 0 || replacement >= words.size || !repeats(start, at + 1, size) || !namesSomething(start, size)) continue
                 for (earlier in minOf(3, start) downTo 1) {
                     if (repeats(start - earlier, replacement, earlier)) {
                         start -= earlier
@@ -159,6 +172,11 @@ object Spoken {
         return pieces.joinToString("")
     }
 
+    private fun followsDeterminer(elements: List<Element>): Boolean {
+        val before = elements.lastOrNull() ?: return false
+        return before.kind == "w" && before.trail.isEmpty() && before.spoken.lowercase() in NOUN_DETERMINERS
+    }
+
     private fun parse(text: String): List<Element> {
         val tokens = text.split(WHITESPACE).filter { it.isNotEmpty() }.map { token ->
             val g = checkNotNull(TOKEN.matchEntire(token)).groupValues
@@ -170,7 +188,7 @@ object Spoken {
         while (i < tokens.size) {
             val (word, lead, core, trail) = tokens[i]
             val pair = if (i + 1 < tokens.size && trail.isEmpty()) cores[i] to cores[i + 1] else null
-            val two = pair?.let { TWO_WORD[it] }
+            val two = pair?.let { TWO_WORD[it] }?.takeUnless { it.first in NOUN_KINDS && followsDeterminer(elements) }
             if (two != null) {
                 elements += Element(two.first, two.second, "$word ${tokens[i + 1][0]}", tokens[i + 1][3])
                 i += 2

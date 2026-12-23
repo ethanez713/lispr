@@ -31,16 +31,27 @@ _JOINERS = {"slash": "sl", "hyphen": "hy", "dash": "da"}
 _JOINER_KINDS = set(_JOINERS.values())
 # "a dash of salt" and "the hyphen" name the mark, and "dash cam" is a thing.
 _DETERMINERS = {"a", "an", "the", "my", "your", "our", "this", "that"}
+# "A new line of shoes" and "a question mark over it" are nouns. "This" and "that" are left out: they end questions.
+_NOUN_DETERMINERS = _DETERMINERS - {"this", "that"}
 _DASHED_NOUNS = {"cam", "cams", "board"}
 # The recognizer writes "on hyphen device" as "on-hyphen device" and "landscaping slash botany" as "landscaping/slash botany".
 _MARK_ECHO = re.compile(r"(?i)(?<=\w)(?:/\s*(?=slash\b)|-(?=hyphen\b))")
 # "quote unquote or …" names the command rather than quoting the next word.
 _CONJUNCTIONS = {"or", "and", "but", "nor"}
 _CAPITALIZE_AFTER = {"?", "!", "\n\n"}
+_NOUN_KINDS = {"mark", "nl"}
 _COMMAND_KINDS = {"oq", "cq", "bq", "quq", "op", "cp", "bp", "mark", "nl"} | _JOINER_KINDS
 
 
 RESTATEMENT_MAX_WORDS = 4
+# "We do not do refunds" and "It is not. It is late." repeat grammar, not a phrase the speaker is correcting.
+_FUNCTION_WORDS = {
+    "i", "you", "he", "she", "it", "we", "they", "me", "him", "her", "us", "them", "this", "that", "these", "those", "there",
+    "a", "an", "the", "and", "or", "but", "nor", "if", "so", "as", "than", "to",
+    "am", "is", "are", "was", "were", "be", "been", "being", "do", "does", "did", "has", "have", "had",
+    "will", "would", "can", "could", "shall", "should", "may", "might", "must",
+    "what", "who", "which", "when", "where", "why", "how", "whether",
+}
 _FIRST_PERSON = {"i", "i'm", "i'll", "i've", "i'd"}
 _TOKEN_SPAN = re.compile(r"\S+")
 
@@ -67,12 +78,15 @@ def _without_one_restatement(text: str) -> str | None:
         first, second = cores[before:before + size], cores[after:after + size]
         return len(second) == size and first == second and "" not in first and "not" not in first
 
+    def names_something(start: int, size: int) -> bool:
+        return any(core not in _FUNCTION_WORDS for core in cores[start:start + size])
+
     for at, core in enumerate(cores):
         if core != "not":
             continue
         for size in range(RESTATEMENT_MAX_WORDS, 0, -1):
             start, replacement = at - size, at + size + 1
-            if start < 0 or replacement >= len(words) or not repeats(start, at + 1, size):
+            if start < 0 or replacement >= len(words) or not repeats(start, at + 1, size) or not names_something(start, size):
                 continue
             for earlier in range(min(3, start), 0, -1):
                 if repeats(start - earlier, replacement, earlier):
@@ -94,6 +108,13 @@ def resolve_restatements(text: str) -> str:
     return text
 
 
+def _follows_determiner(elements: list[tuple]) -> bool:
+    if not elements or elements[-1][0] != "w":
+        return False
+    _, _, core, trail = elements[-1]
+    return not trail and core.lower() in _NOUN_DETERMINERS
+
+
 def _parse(text: str) -> list[tuple]:
     """Elements: ("w", text, lead+core, trail), or (kind, payload, words, trail) for a command,
     where words is the command as spoken, kept for a command that finds no partner."""
@@ -103,7 +124,7 @@ def _parse(text: str) -> list[tuple]:
     while i < len(tokens):
         word, lead, core, trail = tokens[i]
         pair = (cores[i], cores[i + 1]) if i + 1 < len(tokens) and not trail else None
-        if pair in _TWO_WORD:
+        if pair in _TWO_WORD and not (_TWO_WORD[pair][0] in _NOUN_KINDS and _follows_determiner(elements)):
             kind, payload = _TWO_WORD[pair]
             elements.append((kind, payload, f"{word} {tokens[i + 1][0]}", tokens[i + 1][3]))
             i += 2

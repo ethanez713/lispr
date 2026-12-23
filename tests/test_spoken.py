@@ -3,6 +3,7 @@ import pytest
 from stt_button import config
 from stt_button.cleaner import Cleaner
 from stt_button.spoken import spoken_punctuation
+from tests.make_vectors import ORDINARY_TEXTS
 from tests.test_dictate import ScriptedRecognizer, live_cfg, speech_like
 
 
@@ -71,6 +72,15 @@ def test_given_a_phrase_restated_after_not_when_converted_then_the_later_phrase_
 ])
 def test_given_spoken_joining_marks_when_converted_then_they_join_only_where_a_mark_is_meant(spoken, written):
     assert spoken_punctuation(spoken) == written
+
+
+@pytest.mark.parametrize("text", ORDINARY_TEXTS)
+def test_given_an_ordinary_sentence_when_converted_then_no_word_is_lost(text):
+    assert spoken_punctuation(text) == text
+
+
+def test_given_a_question_ending_in_that_when_the_mark_is_dictated_then_it_is_still_a_command():
+    assert spoken_punctuation("Can you fix that question mark") == "Can you fix that?"
 
 
 def test_given_a_closer_beyond_thirty_words_when_converted_then_the_quote_stays_words():
