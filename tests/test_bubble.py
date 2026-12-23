@@ -1,4 +1,5 @@
-from stt_button.bubble import Bubble, SharedBubble, words_from_tokens
+from stt_button.asr import words_from_tokens
+from stt_button.bubble import Bubble, SharedBubble
 
 
 def test_given_preview_words_when_a_slice_lands_then_words_inside_it_are_dropped_and_later_ones_survive():

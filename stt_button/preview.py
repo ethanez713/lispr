@@ -5,7 +5,7 @@ import threading
 
 from stt_button import config
 from stt_button.asr import SAMPLE_RATE
-from stt_button.bubble import words_from_tokens
+from stt_button.asr import words_from_tokens
 
 THREADS = 2
 

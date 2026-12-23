@@ -52,7 +52,7 @@ _FUNCTION_WORDS = {
     "will", "would", "can", "could", "shall", "should", "may", "might", "must",
     "what", "who", "which", "when", "where", "why", "how", "whether",
 }
-_FIRST_PERSON = {"i", "i'm", "i'll", "i've", "i'd"}
+FIRST_PERSON = {"i", "i'm", "i'll", "i've", "i'd"}
 _TOKEN_SPAN = re.compile(r"\S+")
 
 
@@ -63,7 +63,7 @@ def _core(word: str) -> str:
 def _restated_case(word: str, upper: bool) -> str:
     """The first letter of `word` made upper or lower case, unless it is a first-person word or has a capital inside."""
     lead, core, trail = _TOKEN.match(word).groups()
-    if not core or (not upper and (core.lower() in _FIRST_PERSON or core[1:] != core[1:].lower())):
+    if not core or (not upper and (core.lower() in FIRST_PERSON or core[1:] != core[1:].lower())):
         return word
     return lead + (core[0].upper() if upper else core[0].lower()) + core[1:] + trail
 

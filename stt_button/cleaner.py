@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from stt_button import config
 from stt_button.asr import continuing
-from stt_button.spoken import keep_spoken_ending, spoken_punctuation
+from stt_button.spoken import FIRST_PERSON, keep_spoken_ending, spoken_punctuation
 
 # What Qwen3's chat template emits for an assistant turn with enable_thinking=False. Rendering it
 # by hand keeps the prompt independent of how a binding passes template kwargs.
@@ -189,7 +189,6 @@ def skips_cleaner(text: str, cfg: dict) -> bool:
     return len(text.split()) <= cfg["skip_max_words"] and matched_cue(text, cfg["self_correction_cues"]) is None
 
 
-_FIRST_PERSON = {"i", "i'm", "i'll", "i've", "i'd"}
 _SENTENCE_END = re.compile(r"[.?!]$")
 _DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 _DRIFT_MAX_EDITS = 2  # one for a token of three characters or fewer, where two edits can reach any other
@@ -206,7 +205,7 @@ def _fact_tokens(text: str) -> Counter[str]:
     opens = True
     for word in text.split():
         token = re.sub(r"^[^\w]+|[^\w]+$", "", word)
-        if token and token.lower() not in _FIRST_PERSON and (
+        if token and token.lower() not in FIRST_PERSON and (
                 _has_digit(token) or (token[0].isupper() and not opens)):
             facts[token.lower()] += 1
         opens = bool(_SENTENCE_END.search(word))

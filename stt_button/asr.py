@@ -8,10 +8,22 @@ from pathlib import Path
 import numpy as np
 
 from stt_button import config
+from stt_button.spoken import FIRST_PERSON
 
 SAMPLE_RATE = 16000
 CUT_WINDOW_S = 0.1
 NOISE_FLOOR_DBFS = -70
+
+
+def words_from_tokens(tokens: list[str], timestamps: list[float]) -> list[tuple[str, float]]:
+    """Group streaming BPE tokens into words; a token that starts with a space starts a word."""
+    words: list[list] = []
+    for token, t in zip(tokens, timestamps):
+        if token.startswith(" ") or not words:
+            words.append([token.strip(), t])
+        else:
+            words[-1][0] += token
+    return [(w, t) for w, t in words if w]
 
 
 @dataclass
@@ -222,8 +234,6 @@ def context_audio(samples: np.ndarray, start: int, end: int, context_s: float) -
 
 def split_at_junction(tokens: list[str], timestamps: list[float], junction_s: float) -> tuple[str, str]:
     """(punctuation the context ended with, the words from the junction on) of a context decode."""
-    from stt_button.bubble import words_from_tokens
-
     words = words_from_tokens(tokens, timestamps)
     context = [w for w, t in words if t < junction_s]
     mark = TRAILING_MARK.search(context[-1]) if context else None
@@ -241,7 +251,6 @@ def join_slices(texts: list[str]) -> str:
     return " ".join(t for t in texts if t)
 
 
-_FIRST_PERSON = {"i", "i'm", "i'll", "i've", "i'd"}
 _OPENING_MARKS = "([{\u201c\u2018"
 _CLOSING_MARKS = "\")]}\u201d\u2019'"
 _WORD_CORE = re.compile(r"^[^\w']+|[^\w']+$")
@@ -319,7 +328,7 @@ def continuing(body: str, before: str) -> str:
     while word and not (_letter_or_digit(word[-1]) or word[-1] in "'\u2019"):
         word = word[:-1]
     word = word.replace("\u2019", "'")
-    if not word or word.lower() in _FIRST_PERSON or word[1:] != word[1:].lower():
+    if not word or word.lower() in FIRST_PERSON or word[1:] != word[1:].lower():
         return body
     return body[:lead] + body[lead].lower() + body[lead + 1:]
 

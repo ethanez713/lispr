@@ -5,7 +5,6 @@
 
 import argparse
 import gc
-import json
 import sys
 
 from experiments import paths, wer

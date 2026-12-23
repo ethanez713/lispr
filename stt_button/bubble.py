@@ -10,17 +10,6 @@ from collections.abc import Callable
 from stt_button.asr import drop_overlap, join_slices
 
 
-def words_from_tokens(tokens: list[str], timestamps: list[float]) -> list[tuple[str, float]]:
-    """Group streaming BPE tokens into words; a token that starts with a space starts a word."""
-    words: list[list] = []
-    for token, t in zip(tokens, timestamps):
-        if token.startswith(" ") or not words:
-            words.append([token.strip(), t])
-        else:
-            words[-1][0] += token
-    return [(w, t) for w, t in words if w]
-
-
 class Bubble:
     def __init__(self):
         self.hypothesis: list[tuple[str, float]] = []
