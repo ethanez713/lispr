@@ -389,7 +389,7 @@ class TakeController(
         val body = Pipeline.continuing(placement.body, fieldText, caretBefore)
         val written = Pipeline.takeOpener(fieldText, caretBefore) + body
         val outcome = inserter.insert(field, written)
-        if (outcome.copied && outcome.readback == "unchanged") {
+        if (outcome.copied) {
             Toast.makeText(service, R.string.copied_to_clipboard, Toast.LENGTH_LONG).show()
         }
         run.sampler.stop()

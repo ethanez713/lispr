@@ -13,9 +13,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 /**
  * Puts text at the caret. The input connection is the same channel the editor gives the
  * keyboard, so the caret is read and moved there. A commit that does not change the field is
- * not success: paste, then set-text, are tried when that is safe. The clipboard is written only
- * when the field is still unchanged afterwards, so a failed insert can be pasted by hand and a
- * successful one does not raise the system's copy toast.
+ * not success: paste, then set-text, are tried when that is safe. The text is left on the clipboard
+ * unless the field is seen to hold it, so an insert that may have failed can be pasted by hand and a
+ * confirmed one does not raise the system's copy toast.
  */
 class Inserter(private val service: AccessibilityService) {
     class Outcome(
@@ -54,7 +54,7 @@ class Inserter(private val service: AccessibilityService) {
             confirmation = confirm(conn, field, beforeNode, beforeAround.beforeCaret, text)
         }
         val verdict = confirmation.verdict
-        val copied = verdict == InsertReadback.Verdict.UNCHANGED && setClip(ClipData.newPlainText("dictation", text))
+        val copied = verdict != InsertReadback.Verdict.LANDED && setClip(ClipData.newPlainText("dictation", text))
         if (staged && !copied) clearClip()
         val path = tried.lastOrNull() ?: "none"
         val readback = verdict.name.lowercase()
@@ -99,7 +99,7 @@ class Inserter(private val service: AccessibilityService) {
 
     /**
      * Paste reads whatever is on the clipboard. A sensitive clip does not raise the system copy
-     * toast and is kept out of clipboard history; the history copy happens only after a failed insert.
+     * toast and is kept out of clipboard history; the history copy happens only after an unconfirmed insert.
      */
     private fun stageForPaste(text: String): Boolean {
         val clip = ClipData.newPlainText("dictation", text)
