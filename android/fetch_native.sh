@@ -11,7 +11,11 @@ DEST=app/src/main/jniLibs/arm64-v8a
 
 mkdir -p "$CACHE" "$DEST"
 ARCHIVE="$CACHE/sherpa-onnx-v1.13.8-android.tar.bz2"
-[ -f "$ARCHIVE" ] || curl -fL -o "$ARCHIVE" "$URL"
+if [ ! -f "$ARCHIVE" ]; then
+    curl -fL -o "$ARCHIVE.part" "$URL"
+    echo "$SHA256  $ARCHIVE.part" | sha256sum -c -
+    mv "$ARCHIVE.part" "$ARCHIVE"
+fi
 echo "$SHA256  $ARCHIVE" | sha256sum -c -
 tar -xjf "$ARCHIVE" -C "$DEST" --strip-components=3 ./jniLibs/arm64-v8a/libonnxruntime.so ./jniLibs/arm64-v8a/libsherpa-onnx-jni.so
 ls -la "$DEST"

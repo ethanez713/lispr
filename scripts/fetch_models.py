@@ -36,10 +36,15 @@ def fetch(url: str, dest: Path, expected: str | None) -> str:
         partial = dest.with_suffix(dest.suffix + ".part")
         # curl, not urllib: urllib stalls on GitHub release redirects here, and curl can resume a .part.
         subprocess.run(["curl", "-fsSL", "--retry", "30", "--retry-all-errors", "--retry-delay", "5", "-C", "-", "-o", str(partial), url], check=True)
+        actual = sha256(partial)
+        if expected and actual != expected:
+            partial.unlink()
+            sys.exit(f"sha256 mismatch for the download of {dest}: expected {expected}, got {actual}")
         partial.rename(dest)
-    actual = sha256(dest)
-    if expected and actual != expected:
-        sys.exit(f"sha256 mismatch for {dest}: expected {expected}, got {actual}")
+    else:
+        actual = sha256(dest)
+        if expected and actual != expected:
+            sys.exit(f"sha256 mismatch for {dest}: expected {expected}, got {actual}")
     print(f"ok {dest.name}", flush=True)
     return actual
 
