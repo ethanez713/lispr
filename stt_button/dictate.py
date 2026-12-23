@@ -185,8 +185,11 @@ def retain(directory: Path, keep_s: float) -> list[Path]:
     wavs = sorted(directory.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
     total, deleted = 0.0, []
     for wav in wavs:
-        with wave.open(str(wav)) as w:
-            total += w.getnframes() / w.getframerate()
+        try:
+            with wave.open(str(wav)) as w:
+                total += w.getnframes() / w.getframerate()
+        except (wave.Error, EOFError):
+            continue  # left by a crash or a full disk; it must not stop the takes after it from being kept
         if total > keep_s:
             wav.unlink()
             deleted.append(wav)
@@ -195,16 +198,14 @@ def retain(directory: Path, keep_s: float) -> list[Path]:
 
 def write_wav(data: bytes, wav: Path) -> float:
     data = data[:len(data) // 2 * 2]
-    with wave.open(str(wav), "wb") as w:
+    partial = wav.with_suffix(".part")
+    with wave.open(str(partial), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(SAMPLE_RATE)
         w.writeframes(data)
+    partial.rename(wav)
     return len(data) / 2 / SAMPLE_RATE
-
-
-def pcm_to_wav(pcm: Path, wav: Path) -> float:
-    return write_wav(pcm.read_bytes(), wav)
 
 
 class CleanerLoader:
@@ -338,7 +339,6 @@ def work(take_id: str, keep: bool, feed: AudioFeed, channel: Channel, cfg: dict,
         data = feed.pcm()
         if keep:
             audio_s = write_wav(data, directory / f"{take_id}.wav")
-            retain(directory, KEEP_AUDIO_S)
         else:
             audio_s = len(data) / 2 / SAMPLE_RATE
         record = {
@@ -357,6 +357,7 @@ def work(take_id: str, keep: bool, feed: AudioFeed, channel: Channel, cfg: dict,
             with (directory / "log.jsonl").open("a") as log:
                 log.write(json.dumps({**record, "raw": result.raw, "cleaned": result.cleaned},
                                      ensure_ascii=False) + "\n")
+            retain(directory, KEEP_AUDIO_S)
         else:
             print(json.dumps(record), file=sys.stderr)
     except Exception as err:

@@ -84,14 +84,14 @@ def main() -> int:
         print(f"no take in {args.dir / 'edits.jsonl'} has audio in {takes}")
         return 1
     from stt_button.asr import Recognizer
-    from stt_button.dictate import pcm_to_wav
+    from stt_button.dictate import write_wav
 
     cfg = config.load()
     recognizer = Recognizer()
     for row in rows:
         pcm = takes / f"{row['id']}.pcm"
         if args.wav:
-            pcm_to_wav(pcm, pcm.with_suffix(".wav"))
+            write_wav(pcm.read_bytes(), pcm.with_suffix(".wav"))
         samples = read_pcm(pcm)
         heard = replay(recognizer, samples, cfg)
         print(f"\n{row['ts']} {row['id'][:8]} {len(samples) / SAMPLE_RATE:.1f} s ended={row['ended']}")

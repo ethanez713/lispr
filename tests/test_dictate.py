@@ -51,11 +51,19 @@ def test_given_eleven_minutes_of_takes_when_retained_then_oldest_deleted_down_to
     assert sorted(p.name for p in tmp_path.glob("*.wav")) == ["b.wav", "c.wav", "d.wav"]
 
 
+def test_given_an_unreadable_wav_when_retained_then_it_is_passed_over_and_the_rest_are_counted(tmp_path):
+    (tmp_path / "broken.wav").write_bytes(b"")
+    write_wav(tmp_path / "whole.wav", 5)
+
+    assert dictate.retain(tmp_path, 600) == []
+    assert (tmp_path / "whole.wav").exists()
+
+
 def test_given_pcm_bytes_when_wrapped_then_wav_duration_matches(tmp_path):
     pcm = tmp_path / "t.pcm"
     pcm.write_bytes(b"\0\0" * SR * 3)
 
-    assert dictate.pcm_to_wav(pcm, tmp_path / "t.wav") == 3.0
+    assert dictate.write_wav(pcm.read_bytes(), tmp_path / "t.wav") == 3.0
     with wave.open(str(tmp_path / "t.wav")) as w:
         assert (w.getframerate(), w.getnchannels(), w.getnframes()) == (SR, 1, SR * 3)
 
