@@ -9196,6 +9196,56 @@
    "raw": "one two three",
    "cleaned": "- one\n- two\tthree",
    "reason": null
+  },
+  {
+   "raw": "see you there",
+   "cleaned": "See you there: evil．com",
+   "reason": "link"
+  },
+  {
+   "raw": "see you there",
+   "cleaned": "See you there: evil。com",
+   "reason": "link"
+  },
+  {
+   "raw": "see you there",
+   "cleaned": "See you there: 10.0.0.1/x",
+   "reason": "link"
+  },
+  {
+   "raw": "the server is 10.0.0.1 today",
+   "cleaned": "The server is 10.0.0.1 today.",
+   "reason": null
+  },
+  {
+   "raw": "see you there",
+   "cleaned": "See you there, JavaScript:alert(1)",
+   "reason": "link"
+  },
+  {
+   "raw": "write to me",
+   "cleaned": "Write to me, mailto:x",
+   "reason": "link"
+  },
+  {
+   "raw": "two reasons: cost and time",
+   "cleaned": "Two reasons: cost and time.",
+   "reason": null
+  },
+  {
+   "raw": "the meeting is at 3 pm",
+   "cleaned": "The meeting is at 5 pm.",
+   "reason": "drift"
+  },
+  {
+   "raw": "bring 3 no four chairs",
+   "cleaned": "Bring 4 chairs.",
+   "reason": null
+  },
+  {
+   "raw": "it is 5 m² big",
+   "cleaned": "It is 5 m³ big.",
+   "reason": null
   }
  ],
  "strip_hidden": [
@@ -9334,6 +9384,62 @@
   {
    "code_point": 983040,
    "hidden": true
+  },
+  {
+   "code_point": 847,
+   "hidden": true
+  },
+  {
+   "code_point": 4447,
+   "hidden": true
+  },
+  {
+   "code_point": 4448,
+   "hidden": true
+  },
+  {
+   "code_point": 6068,
+   "hidden": true
+  },
+  {
+   "code_point": 8293,
+   "hidden": true
+  },
+  {
+   "code_point": 10240,
+   "hidden": true
+  },
+  {
+   "code_point": 12644,
+   "hidden": true
+  },
+  {
+   "code_point": 65440,
+   "hidden": true
+  },
+  {
+   "code_point": 917506,
+   "hidden": true
+  },
+  {
+   "code_point": 917632,
+   "hidden": true
+  },
+  {
+   "code_point": 55296,
+   "hidden": true
+  },
+  {
+   "code_point": 4352,
+   "hidden": false
+  },
+  {
+   "code_point": 10241,
+   "hidden": false
+  },
+  {
+   "code_point": 12643,
+   "hidden": false
   }
  ],
  "spoken_ending": [

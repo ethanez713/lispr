@@ -4,6 +4,7 @@ import android.content.res.AssetManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.FileNotFoundException
+import java.text.Normalizer
 import java.util.Locale
 
 /** The values `config/pipeline.json` shares with the host library, plus the functions that apply them. */
@@ -239,6 +240,7 @@ object Pipeline {
     private val EDGE_PUNCTUATION = Regex("^[^\\p{L}\\p{N}_]+|[^\\p{L}\\p{N}_]+$")
     private val FIRST_PERSON = setOf("i", "i'm", "i'll", "i've", "i'd")
     private val SENTENCE_END = Regex("[.?!]$")
+    private val DIGIT_WORDS = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
     private const val DRIFT_MAX_EDITS = 2
 
     private fun factTokens(text: String): Map<String, Int> {
@@ -278,26 +280,34 @@ object Pipeline {
         val gained = after.keys.filter { t ->
             if (t.any { it.isDigit() }) after.getValue(t) > (before[t] ?: 0) else t !in before
         }.sorted()
-        return lost.flatMap { m ->
-            gained.filter { n ->
-                m.length > 1 && n.length > 1 && edits(m, n) <= (if (minOf(m.length, n.length) > 3) DRIFT_MAX_EDITS else 1)
-            }.map { n -> m to n }
-        }
+        val words = spokenWords(raw)
+        fun swapped(m: String, n: String) =
+            if (m.length == 1 && n.length == 1) m[0] in '0'..'9' && n[0] in '0'..'9' && DIGIT_WORDS[n[0] - '0'] !in words
+            else m.length > 1 && n.length > 1 && edits(m, n) <= (if (minOf(m.length, n.length) > 3) DRIFT_MAX_EDITS else 1)
+        return lost.flatMap { m -> gained.filter { n -> swapped(m, n) }.map { n -> m to n } }
     }
 
     private val HIDDEN_TYPES = setOf(
         Character.FORMAT, Character.CONTROL, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR, Character.PRIVATE_USE,
+        Character.SURROGATE,
     ).map { it.toInt() }.toSet()
-    private val VARIATION_SELECTORS = listOf(0xFE00..0xFE0F, 0xE0100..0xE01EF)
+    private val BLANK_RANGES = listOf(
+        0x034F..0x034F, 0x115F..0x1160, 0x17B4..0x17B5, 0x2065..0x2065, 0x2800..0x2800,
+        0x3164..0x3164, 0xFFA0..0xFFA0, 0xFE00..0xFE0F, 0xE0000..0xE0FFF,
+    )
     private val SPECIAL_TOKEN_TEXT = Regex("<\\||\\|>|</?think>")
-    private val LINK = Regex("://|@|www\\.|[\\p{L}\\p{N}_]\\.\\p{L}{2,}")
+    private val LINK = Regex(
+        "://|@|www\\.|[\\p{L}\\p{N}_]\\.\\p{L}{2,}|\\p{Nd}{1,3}(?:\\.\\p{Nd}{1,3}){3}|(?:mailto|javascript|data|tel|sms|intent):[^\\s\\p{Z}]",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OTHER_DOTS = Regex("[\\u3002\\uFF61\\u2024]")
     private val LETTERS_AND_DIGITS = Regex("[\\p{L}\\p{N}]+")
     private val LINK_SPOKEN_SEPARATORS = setOf("dot", "at", "slash", "colon", "dash", "hyphen", "underscore", "period", "point")
     private val LINE_BREAKS = Regex("[ \\t]*\\n\\s*")
 
     private fun hidden(codePoint: Int): Boolean =
         codePoint != '\n'.code && codePoint != '\t'.code &&
-            (Character.getType(codePoint) in HIDDEN_TYPES || VARIATION_SELECTORS.any { codePoint in it })
+            (Character.getType(codePoint) in HIDDEN_TYPES || BLANK_RANGES.any { codePoint in it })
 
     /** Mirrors `stt_button.cleaner.strip_hidden`: the text without characters a reader cannot see. */
     fun stripHidden(text: String): String {
@@ -313,12 +323,15 @@ object Pipeline {
 
     private fun lettersAndDigits(text: String): List<String> = LETTERS_AND_DIGITS.findAll(text.lowercase()).map { it.value }.toList()
 
+    private fun plainWidth(word: String): String =
+        Normalizer.normalize(OTHER_DOTS.replace(word, "."), Normalizer.Form.NFKC)
+
     /** Mirrors `stt_button.cleaner.unheard_link`. */
     fun unheardLink(raw: String, cleaned: String): String? {
         val words = lettersAndDigits(raw)
         val heard = listOf(words.joinToString(""), words.filterNot { it in LINK_SPOKEN_SEPARATORS }.joinToString(""))
         return cleaned.trim().split(WHITESPACE).filter { it.isNotEmpty() }.firstOrNull { word ->
-            LINK.containsMatchIn(word) && heard.none { lettersAndDigits(word).joinToString("") in it }
+            LINK.containsMatchIn(plainWidth(word)) && heard.none { lettersAndDigits(word).joinToString("") in it }
         }
     }
 

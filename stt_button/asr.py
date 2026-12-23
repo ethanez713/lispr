@@ -180,7 +180,7 @@ class Recognizer:
             decoder=str(_one(model, "decoder*.onnx")),
             joiner=str(_one(model, "joiner*.onnx")),
             tokens=str(_one(model, "tokens.txt")),
-            num_threads=8,
+            num_threads=config.model_threads(),
             model_type="nemo_transducer",
             decoding_method="greedy_search",
         )
@@ -286,6 +286,11 @@ def continue_fragment(previous: str, nxt: str, heard: str | None = None) -> tupl
     return previous, continuing(nxt, previous)
 
 
+def _letter_or_digit(c: str) -> bool:
+    """isalnum without the fractions and superscripts, which the phone's isLetterOrDigit does not count."""
+    return c.isalpha() or c.isdecimal()
+
+
 def continues_sentence(before: str) -> bool:
     """True when `before` ends in the middle of a sentence: its last word is not a bare symbol such as a
     bullet, and what ends it is neither a sentence end, an opening mark nor a line break."""
@@ -293,7 +298,7 @@ def continues_sentence(before: str) -> bool:
     if "\n" in before[len(text):]:
         return False
     word = text.split()[-1] if text.split() else ""
-    if not any(c.isalnum() for c in word):
+    if not any(_letter_or_digit(c) for c in word):
         return False
     ending = text.rstrip(_CLOSING_MARKS)[-1:]
     return bool(ending) and ending not in ".?!" and ending not in _OPENING_MARKS
@@ -308,10 +313,10 @@ def continuing(body: str, before: str) -> str:
         return body
     token = body.split(None, 1)[0] if body[:1] and not body[0].isspace() else ""
     lead = 0
-    while lead < len(token) and not token[lead].isalnum():
+    while lead < len(token) and not _letter_or_digit(token[lead]):
         lead += 1
     word = token[lead:]
-    while word and not (word[-1].isalnum() or word[-1] in "'\u2019"):
+    while word and not (_letter_or_digit(word[-1]) or word[-1] in "'\u2019"):
         word = word[:-1]
     word = word.replace("\u2019", "'")
     if not word or word.lower() in _FIRST_PERSON or word[1:] != word[1:].lower():

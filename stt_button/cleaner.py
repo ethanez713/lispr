@@ -191,7 +191,12 @@ def skips_cleaner(text: str, cfg: dict) -> bool:
 
 _FIRST_PERSON = {"i", "i'm", "i'll", "i've", "i'd"}
 _SENTENCE_END = re.compile(r"[.?!]$")
+_DIGIT_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 _DRIFT_MAX_EDITS = 2  # one for a token of three characters or fewer, where two edits can reach any other
+
+
+def _has_digit(token: str) -> bool:
+    return any(c.isdecimal() for c in token)
 
 
 def _fact_tokens(text: str) -> Counter[str]:
@@ -202,7 +207,7 @@ def _fact_tokens(text: str) -> Counter[str]:
     for word in text.split():
         token = re.sub(r"^[^\w]+|[^\w]+$", "", word)
         if token and token.lower() not in _FIRST_PERSON and (
-                any(c.isdigit() for c in token) or (token[0].isupper() and not opens)):
+                _has_digit(token) or (token[0].isupper() and not opens)):
             facts[token.lower()] += 1
         opens = bool(_SENTENCE_END.search(word))
     return facts
@@ -219,14 +224,20 @@ def _edits(a: str, b: str) -> int:
 
 def fact_drift(raw: str, cleaned: str) -> list[tuple[str, str]]:
     """(lost, gained) pairs where the cleaner replaced a name or number with a near spelling of
-    another, such as S20 for S25. A number respelled ("five" for 5) or a name lower-cased is not
+    another, such as S20 for S25 or 3 for 5. A single digit whose word was spoken was respelled, not swapped. A number respelled ("five" for 5) or a name lower-cased is not
     drift, and neither is a dropped token with no close new one. A token with a digit counts per
     occurrence, so a swap among tokens the raw text already held shows."""
     before, after = _fact_tokens(raw), _fact_tokens(cleaned)
-    lost = [t for t in before if (after[t] < before[t] if any(c.isdigit() for c in t) else t not in after)]
-    gained = [t for t in after if (after[t] > before[t] if any(c.isdigit() for c in t) else t not in before)]
-    return [(m, n) for m in sorted(lost) for n in sorted(gained)
-            if len(m) > 1 and len(n) > 1 and _edits(m, n) <= (_DRIFT_MAX_EDITS if min(len(m), len(n)) > 3 else 1)]
+    lost = [t for t in before if (after[t] < before[t] if _has_digit(t) else t not in after)]
+    gained = [t for t in after if (after[t] > before[t] if _has_digit(t) else t not in before)]
+    words = _spoken_words(raw)
+
+    def swapped(m: str, n: str) -> bool:
+        if len(m) == 1 and len(n) == 1:
+            return m in "0123456789" and n in "0123456789" and _DIGIT_WORDS[int(n)] not in words
+        return len(m) > 1 and len(n) > 1 and _edits(m, n) <= (_DRIFT_MAX_EDITS if min(len(m), len(n)) > 3 else 1)
+
+    return [(m, n) for m in sorted(lost) for n in sorted(gained) if swapped(m, n)]
 
 
 _TRAILING_FILLERS = {"um", "umm", "uh", "hmm", "mm", "mmm", "mhm", "mhmm"}
@@ -265,20 +276,23 @@ def without_sign_off(text: str) -> str:
 
 
 # Characters that render as nothing or that a reader cannot tell apart: format characters (zero-width,
-# bidi controls, the tag block that spells hidden ASCII), controls other than the line break and tab,
-# line and paragraph separators, private-use code points, and variation selectors, which can carry
-# hidden bytes after a visible character.
-_HIDDEN_CATEGORIES = {"Cf", "Cc", "Zl", "Zp", "Co"}
-_VARIATION_SELECTORS = ((0xFE00, 0xFE0F), (0xE0100, 0xE01EF))
+# bidi controls), controls other than the line break and tab, line and paragraph separators, private-use
+# code points and lone surrogates; and, by code point because their category does not say so, the combining
+# grapheme joiner, the Hangul fillers, the blank Khmer vowels, an unassigned bidi slot, the empty Braille cell,
+# variation selectors, and the plane whose tags and selectors can spell hidden text.
+_HIDDEN_CATEGORIES = {"Cf", "Cc", "Zl", "Zp", "Co", "Cs"}
+_BLANK_RANGES = ((0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x2065, 0x2065), (0x2800, 0x2800),
+                 (0x3164, 0x3164), (0xFFA0, 0xFFA0), (0xFE00, 0xFE0F), (0xE0000, 0xE0FFF))
 _SPECIAL_TOKEN_TEXT = re.compile(r"<\||\|>|</?think>")
-_LINK = re.compile(r"://|@|www\.|\w\.[^\W\d_]{2,}")
+_LINK = re.compile(r"://|@|www\.|\w\.[^\W\d_]{2,}|\d{1,3}(?:\.\d{1,3}){3}|(?:mailto|javascript|data|tel|sms|intent):\S", re.I)
+_OTHER_DOTS = str.maketrans("\u3002\uff61\u2024", "...")  # read as the dot of a domain, like the full-width one
 _LINK_SPOKEN_SEPARATORS = {"dot", "at", "slash", "colon", "dash", "hyphen", "underscore", "period", "point"}
 
 
 def _hidden(c: str) -> bool:
     if c in "\n\t":
         return False
-    return unicodedata.category(c) in _HIDDEN_CATEGORIES or any(lo <= ord(c) <= hi for lo, hi in _VARIATION_SELECTORS)
+    return unicodedata.category(c) in _HIDDEN_CATEGORIES or any(lo <= ord(c) <= hi for lo, hi in _BLANK_RANGES)
 
 
 def strip_hidden(text: str) -> str:
@@ -291,6 +305,11 @@ def _letters_and_digits(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", text.lower())
 
 
+def _plain_width(word: str) -> str:
+    """The word as an address bar reads it: full-width and compatibility forms as their plain characters."""
+    return unicodedata.normalize("NFKC", word.translate(_OTHER_DOTS))
+
+
 def unheard_link(raw: str, cleaned: str) -> str | None:
     """The first link, address or domain in the cleaned text whose letters and digits the speaker did
     not say in that order, spoken separators ("dot", "at", "slash") aside. A cleaner may write
@@ -299,7 +318,7 @@ def unheard_link(raw: str, cleaned: str) -> str | None:
     words = _letters_and_digits(raw)
     heard = ("".join(words), "".join(w for w in words if w not in _LINK_SPOKEN_SEPARATORS))
     for word in cleaned.split():
-        if _LINK.search(word) and not any("".join(_letters_and_digits(word)) in h for h in heard):
+        if _LINK.search(_plain_width(word)) and not any("".join(_letters_and_digits(word)) in h for h in heard):
             return word
     return None
 
@@ -410,7 +429,7 @@ class Cleaner:
             self._llm = Llama(model_path=str(model), vocab_only=True, verbose=False)
             self.ollama_model = self.spec["ollama_model"]
         else:
-            self._llm = Llama(model_path=str(model), n_ctx=4096, n_threads=8, verbose=False)
+            self._llm = Llama(model_path=str(model), n_ctx=4096, n_threads=config.model_threads(), verbose=False)
 
     def warm(self) -> None:
         """Returns once Ollama holds the model on the GPU, which after a cold boot can take over a

@@ -219,12 +219,23 @@ UNTRUSTED_CASES = [
     ("it is done then we go", "It is done.Then we go."),
     ("Agents attach to my S20 Ultra today.", "Agents attach to my S25 Ultra today."),
     ("one two three", "- one\n- two\tthree"),
+    ("see you there", "See you there: evil\uff0ecom"),
+    ("see you there", "See you there: evil\u3002com"),
+    ("see you there", "See you there: 10.0.0.1/x"),
+    ("the server is 10.0.0.1 today", "The server is 10.0.0.1 today."),
+    ("see you there", "See you there, JavaScript:alert(1)"),
+    ("write to me", "Write to me, mailto:x"),
+    ("two reasons: cost and time", "Two reasons: cost and time."),
+    ("the meeting is at 3 pm", "The meeting is at 5 pm."),
+    ("bring 3 no four chairs", "Bring 4 chairs."),
+    ("it is 5 m\u00b2 big", "It is 5 m\u00b3 big."),
 ]
 
 HIDDEN_CODE_POINTS = [
     0x0A, 0x09, 0x20, 0x41, 0xE9, 0xA0, 0x4E2D, 0x1F600, 0x0430, 0x2014,
     0x00, 0x1B, 0x7F, 0x85, 0xAD, 0x061C, 0x200B, 0x200D, 0x200E, 0x202E, 0x2028, 0x2029, 0x2066, 0xFEFF,
     0xE000, 0xF8FF, 0xFE00, 0xFE0F, 0xE0001, 0xE0049, 0xE007F, 0xE0100, 0xE01EF, 0xF0000,
+    0x034F, 0x115F, 0x1160, 0x17B4, 0x2065, 0x2800, 0x3164, 0xFFA0, 0xE0002, 0xE0080, 0xD800, 0x1100, 0x2801, 0x3163,
 ]
 
 JUNCTION_CASES = [

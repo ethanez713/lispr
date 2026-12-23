@@ -30,6 +30,11 @@ def load() -> dict:
     return cfg
 
 
+def model_threads() -> int:
+    """More threads than cores this process may use make the models slower, not faster."""
+    return min(8, len(os.sched_getaffinity(0)))
+
+
 def model_dir() -> Path:
     value = os.environ.get("STT_MODEL_DIR")
     if not value:
