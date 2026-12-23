@@ -37,7 +37,7 @@ class TakeSessionTest {
             opening.filter { it === TakeEffect.StartTake || it === TakeEffect.ShowBubble },
         )
         assertEquals(ButtonMode.RECORDING, s.buttonMode)
-        assertTrue(opening.contains(TakeEffect.Schedule(capMs, TakeEvent.Cap)))
+        assertTrue(opening.contains(TakeEffect.Schedule(capMs, TakeEvent.Cap(0))))
 
         val stopping = s.on(TakeEvent.Tap(true))
         assertEquals(
@@ -59,7 +59,7 @@ class TakeSessionTest {
     @Test
     fun given_each_stop_trigger_when_it_arrives_then_the_take_stops_once_and_the_ending_line_names_it() {
         val triggers = listOf(
-            TakeEvent.Cap to "cap", TakeEvent.Silence to "silence", TakeEvent.MicFailed to "mic",
+            TakeEvent.Cap(0) to "cap", TakeEvent.Silence to "silence", TakeEvent.MicFailed to "mic",
             TakeEvent.PackageChanged to "package", TakeEvent.Tap(true) to "stop",
         )
         for ((event, name) in triggers) {
@@ -69,7 +69,7 @@ class TakeSessionTest {
             assertEquals(name, 1, stop.count(TakeEffect.StopRecorder::class.java))
             assertEquals(name, 1, stop.count(TakeEffect.StopEngine::class.java))
             assertEquals(name, s.stopTrigger)
-            assertTrue(name, s.on(TakeEvent.Cap).isEmpty())
+            assertTrue(name, s.on(TakeEvent.Cap(0)).isEmpty())
             assertEquals(listOf(TakeEffect.Insert(name)), s.on(TakeEvent.EngineFinished(Delivery.INSERT)).of(TakeEffect.Insert::class.java))
         }
     }
@@ -149,7 +149,7 @@ class TakeSessionTest {
         s.on(TakeEvent.Tap(true))
         s.on(TakeEvent.EngineFinished(Delivery.INSERT))
 
-        for (late in listOf(TakeEvent.Cap, TakeEvent.HiddenCheckDue(1), TakeEvent.Silence,
+        for (late in listOf(TakeEvent.Cap(0), TakeEvent.HiddenCheckDue(1), TakeEvent.Silence,
             TakeEvent.EngineFinished(Delivery.INSERT), TakeEvent.Error, TakeEvent.LanguageLeft)) {
             assertEquals(late.toString(), emptyList<TakeEffect>(), s.on(late))
         }
@@ -186,7 +186,7 @@ class TakeSessionTest {
     fun given_a_cap_stop_when_tapped_while_cleaning_then_the_tap_is_ignored() {
         val s = session()
         s.open()
-        s.on(TakeEvent.Cap)
+        s.on(TakeEvent.Cap(0))
         assertEquals(ButtonMode.CLEANING, s.buttonMode)
 
         assertEquals(emptyList<TakeEffect>(), s.on(TakeEvent.Tap(true)))
@@ -194,6 +194,24 @@ class TakeSessionTest {
         assertEquals(TakeState.STOPPING, s.take.state)
         assertEquals(0, s.resumes)
         assertEquals(listOf("cap"), s.triggers)
+    }
+
+    @Test
+    fun given_a_resumed_take_when_its_recorded_time_reaches_the_cap_then_it_stops_and_the_first_cap_does_nothing() {
+        val s = session()
+        s.open()
+        now = 100_000
+        s.on(TakeEvent.Tap(true))
+        now = 299_000
+        val resuming = s.on(TakeEvent.Tap(true))
+
+        assertTrue(resuming.contains(TakeEffect.Schedule(capMs - 100_000, TakeEvent.Cap(1))))
+        now = capMs
+        assertEquals(emptyList<TakeEffect>(), s.on(TakeEvent.Cap(0)))
+        assertEquals(ButtonMode.RECORDING, s.buttonMode)
+        now = 299_000 + capMs - 100_000
+        s.on(TakeEvent.Cap(1))
+        assertEquals("cap", s.stopTrigger)
     }
 
     @Test
@@ -398,7 +416,7 @@ class TakeSessionTest {
     }
 
     private val everyEvent: List<TakeEvent> = listOf(
-        TakeEvent.Tap(true), TakeEvent.ButtonShown(false), TakeEvent.ButtonShown(true), TakeEvent.Cap, TakeEvent.Silence,
+        TakeEvent.Tap(true), TakeEvent.ButtonShown(false), TakeEvent.ButtonShown(true), TakeEvent.Cap(0), TakeEvent.Silence,
         TakeEvent.MicFailed, TakeEvent.PackageChanged, TakeEvent.FieldGone, TakeEvent.FieldSent, TakeEvent.LanguageLeft,
         TakeEvent.Error, TakeEvent.EngineFinished(Delivery.INSERT), TakeEvent.EngineFinished(Delivery.BLANK),
         TakeEvent.EngineFinished(Delivery.NO_FIELD), TakeEvent.HiddenCheckDue(1),

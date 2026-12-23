@@ -29,7 +29,8 @@ sealed interface TakeEvent {
     data object RecorderStarted : TakeEvent
     data object RecorderStartFailed : TakeEvent
     data class ButtonShown(val shown: Boolean) : TakeEvent
-    data object Cap : TakeEvent
+    /** The recording started as number [recording] of the take has used up its time. */
+    data class Cap(val recording: Int) : TakeEvent
     data object Silence : TakeEvent
     data object MicFailed : TakeEvent
     data object PackageChanged : TakeEvent
@@ -105,6 +106,8 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
     val triggers: List<String> get() = stopTriggers
     var resumes = 0
         private set
+    private var recordingSinceMs = 0L
+    private var recordedMs = 0L
 
     /** "done" once the engine finishes; "abandoned" when the take ends without that. */
     var cleanup = "abandoned"
@@ -146,7 +149,7 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
             TakeEvent.RecorderStartFailed -> if (phase == Phase.STARTING) discard(DiscardReason.ERROR, null, out)
             is TakeEvent.ButtonShown -> if (isOpen) onButtonShown(event.shown, out)
             is TakeEvent.HiddenCheckDue -> if (isOpen && event.token == hiddenToken) out += TakeEffect.Recheck
-            TakeEvent.Cap -> stop(TRIGGER_CAP, out)
+            is TakeEvent.Cap -> if (event.recording == resumes) stop(TRIGGER_CAP, out)
             TakeEvent.Silence -> stop(TRIGGER_SILENCE, out)
             TakeEvent.MicFailed -> stop(TRIGGER_MIC, out)
             TakeEvent.PackageChanged -> stop(TRIGGER_PACKAGE, out)
@@ -191,8 +194,14 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
     private fun opened(out: MutableList<TakeEffect>) {
         phase = Phase.OPEN
         showBubble(out)
-        out += TakeEffect.Schedule(capMs, TakeEvent.Cap)
+        scheduleCap(out)
         out += TakeEffect.SetButton(buttonMode)
+    }
+
+    /** The cap counts recorded time over the whole take, not the time spent cleaning between recordings. */
+    private fun scheduleCap(out: MutableList<TakeEffect>) {
+        recordingSinceMs = clock()
+        out += TakeEffect.Schedule((capMs - recordedMs).coerceAtLeast(0), TakeEvent.Cap(resumes))
     }
 
     /** A field take shows the bubble only while writes are held; the preview then has nowhere else to go. */
@@ -230,6 +239,7 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
 
     private fun stop(trigger: String, out: MutableList<TakeEffect>) {
         if (!isOpen || !take.requestStop()) return
+        recordedMs += clock() - recordingSinceMs
         stopTriggers += trigger
         stopTrigger = trigger
         if (trigger == TRIGGER_MIC) flash(out) else out += TakeEffect.SetButton(buttonMode)
@@ -248,6 +258,7 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
         out += TakeEffect.CancelCleaner
         out += TakeEffect.ResumeEngine
         out += TakeEffect.StartRecorder
+        scheduleCap(out)
         showBubble(out)
         out += TakeEffect.SetButton(buttonMode)
     }
