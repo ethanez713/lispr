@@ -29,12 +29,17 @@ class Recorder(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, RATE),
         )
-        check(audio.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord did not initialise" }
+        try {
+            check(audio.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord did not initialise" }
+            file.parentFile?.mkdirs()
+            audio.startRecording()
+            // startRecording() returns normally when the system refuses the microphone; only the state shows it.
+            check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord did not start recording" }
+        } catch (e: Exception) {
+            audio.release()
+            throw e
+        }
         record = audio
-        file.parentFile?.mkdirs()
-        audio.startRecording()
-        // startRecording() returns normally when the system refuses the microphone; only the state shows it.
-        check(audio.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord did not start recording" }
         running = true
         thread = Thread {
             try {
@@ -65,10 +70,14 @@ class Recorder(
     /** Stops capture and returns once every sample read so far has reached the sink. */
     fun stop() {
         running = false
-        record?.stop()
-        thread?.join()
-        record?.release()
+        val audio = record ?: return
         record = null
+        try {
+            audio.stop()
+            thread?.join()
+        } finally {
+            audio.release()
+        }
     }
 
     companion object {

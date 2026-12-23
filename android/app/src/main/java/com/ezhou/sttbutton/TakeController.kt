@@ -236,11 +236,6 @@ class TakeController(
             "proc_age_ms" to SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime(),
             "proc_events" to eventsSeen,
             "media_active" to mediaActive, "media_focus" to mediaFocus)
-        try {
-            service.startForegroundService(Intent(service, RecordingService::class.java))
-        } catch (e: Exception) {
-            Log.e(tag, "microphone foreground service refused", e)
-        }
         val models = warm ?: Models.forFiles(service.filesDir, cfg)
         val bubbleText = BubbleText().apply { onChange = ::scheduleBubble }
         val taken = sessionSnapshot().field()
@@ -307,11 +302,21 @@ class TakeController(
             dispatch(current, TakeEvent.RecorderStartFailed)
             return
         }
+        holdMicrophone()
         pruneTakeAudio(pcm.name)
         Log.i(tag, "take start pkg=${take.pkg}")
         if (fieldDoc != null) dispatch(current, TakeEvent.FieldTake)
         driver.start()
         dispatch(current, TakeEvent.RecorderStarted)
+    }
+
+    /** Only once the recorder runs: a foreground service stopped before it could start, as a failed take would, crashes the app. */
+    private fun holdMicrophone() {
+        try {
+            service.startForegroundService(Intent(service, RecordingService::class.java))
+        } catch (e: Exception) {
+            Log.e(tag, "microphone foreground service refused", e)
+        }
     }
 
     /** How the focused field reads through the accessibility service's input connection, and the offset it reported. */
