@@ -6,12 +6,14 @@ class FakeEditor(var text: String, var selectionStart: Int = text.length, var se
     var partial = false
     var writes = 0
     var refuseWrites = false
+    val written = mutableListOf<String>()
 
     override fun read(): FieldText? =
         if (gone) null else FieldText(text, selectionStart, selectionEnd, whole = !partial)
 
     override fun replace(from: Int, to: Int, text: String, selectionStart: Int, selectionEnd: Int): Boolean {
         if (gone || refuseWrites) return false
+        written += text
         this.text = this.text.replaceRange(from, to, text)
         this.selectionStart = selectionStart
         this.selectionEnd = selectionEnd

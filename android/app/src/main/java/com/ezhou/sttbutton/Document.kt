@@ -4,7 +4,7 @@ class DocState(val text: String, val selectionStart: Int, val selectionEnd: Int)
 
 /** What a take writes to. [replace] is the take's own write and is not reported; every other change is. */
 interface Document {
-    /** The text and selection, or null when the document is gone. */
+    /** The text and selection, or null when the document is gone. Changes the take did not make reach [onEdit] first, so offsets kept up by it fit the text returned. */
     fun read(): DocState?
 
     /** False when the document is gone or the range is outside it. */
@@ -14,6 +14,9 @@ interface Document {
 
     /** True while a write now would disturb the user's typing. */
     fun writesHeld(): Boolean = false
+
+    /** Refuses every later [replace]. */
+    fun release() = Unit
 }
 
 /** A string and a caret in memory: the document of a take whose text is inserted at the stop. */

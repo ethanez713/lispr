@@ -33,13 +33,16 @@ class FieldTakeTest {
 
     private fun words(prefix: String) = List(9) { "$prefix$it" }.joinToString(" ") + "."
 
-    private class Rig(val editor: FakeEditor, val clock: Clock, cfg: PipelineConfig, vararg heard: String) {
+    private class Rig(
+        val editor: FakeEditor, val clock: Clock, cfg: PipelineConfig, vararg heard: String,
+        cleaner: Cleaner = Upper(), multiLine: Boolean = true,
+    ) {
         val records = mutableListOf<JobRecord>()
         val doc = FieldDocument(editor) { clock.now }.also { check(it.sync()) }
         val slicer = Slicer.fromConfig(cfg)
         val engine = TakeEngine(
-            doc, slicer, Heard(*heard), Upper(), WholePolicy(cfg), cfg,
-            jobs = { records += it }, nowMs = { clock.now },
+            doc, slicer, Heard(*heard), cleaner, WholePolicy(cfg), cfg,
+            jobs = { records += it }, nowMs = { clock.now }, multiLine = multiLine,
         )
         var detached = 0
         var sent = 0
@@ -54,6 +57,23 @@ class FieldTakeTest {
             val job = checkNotNull(engine.next())
             engine.complete(job, job.run())
         }
+
+        /** Stops the take and runs its jobs until [kind] has finished in the model, whose result is not applied yet. */
+        fun stopAndRunUntil(kind: String): Pair<Job, JobResult> {
+            engine.stop()
+            while (true) {
+                val job = checkNotNull(engine.next())
+                val result = job.run()
+                if (job.kind.name == kind) return job to result
+                engine.complete(job, result)
+            }
+        }
+    }
+
+    private class Lists : Cleaner {
+        override fun countTokens(text: String) = Pipeline.wordCount(text)
+        override fun clean(request: CleanRequest) = CleanResult(request.target.split(" ").joinToString("\n") { "- $it" }, 1)
+        override fun cancel() {}
     }
 
     @Test
@@ -313,5 +333,102 @@ class FieldTakeTest {
         rig.doc.sync()
 
         assertEquals(0, rig.sent)
+    }
+
+    @Test
+    fun given_a_single_line_field_when_the_cleaner_writes_a_list_then_no_line_break_ever_reaches_the_field() {
+        val rig = Rig(FakeEditor(""), Clock(), cfg, words("a"), "", "", words("a"), cleaner = Lists(), multiLine = false)
+        rig.decodeFirstSlice()
+
+        rig.engine.finish()
+
+        assertTrue(rig.editor.text, rig.editor.text.startsWith("- a0 - a1"))
+        assertTrue(rig.editor.written.none { '\n' in it })
+    }
+
+    @Test
+    fun given_the_field_unreadable_when_a_clean_returns_then_the_clean_is_dropped_and_the_take_still_finishes() {
+        val rig = Rig(FakeEditor(""), Clock(), cfg, words("a"), "", "", words("a"))
+        rig.decodeFirstSlice()
+        val draft = rig.editor.text
+        val (clean, cleaned) = rig.stopAndRunUntil("CLEAN")
+
+        rig.editor.gone = true
+        rig.engine.complete(clean, cleaned)
+
+        assertEquals(1, rig.detached)
+        assertEquals("dropped", rig.records.last { it.kind == "clean" }.outcome)
+        assertNull(rig.engine.next())
+        assertEquals(draft, rig.editor.text)
+    }
+
+    @Test
+    fun given_keys_the_engine_has_not_been_told_of_when_a_clean_returns_then_only_the_dictation_is_replaced() {
+        val rig = Rig(FakeEditor(" after", 0), Clock(), cfg, words("a"), "", "", words("a"))
+        rig.decodeFirstSlice()
+        val (clean, cleaned) = rig.stopAndRunUntil("CLEAN")
+
+        rig.editor.type(0, 0, "mine ")
+        rig.engine.complete(clean, cleaned)
+        SerialDriver(rig.engine).drain()
+
+        assertEquals("mine a" + words("a").uppercase().drop(1) + " after", rig.editor.text)
+    }
+
+    @Test
+    fun given_a_deletion_inside_the_text_the_engine_has_not_been_told_of_when_the_settle_returns_then_the_edit_stays() {
+        val rig = Rig(FakeEditor(" after", 0), Clock(), cfg, words("a"), "", "", words("b"))
+        rig.decodeFirstSlice()
+        val (settle, settled) = rig.stopAndRunUntil("SETTLE")
+
+        rig.editor.type(0, 3, "")
+        rig.engine.complete(settle, settled)
+
+        assertEquals(words("a").drop(3) + " after", rig.editor.text)
+        assertEquals("edited", rig.engine.result().settle)
+    }
+
+    @Test
+    fun given_a_message_sent_unnoticed_when_the_settle_returns_then_nothing_is_written_into_the_emptied_box() {
+        val rig = Rig(FakeEditor(""), Clock(), cfg, words("a"), "", "", words("b"))
+        rig.decodeFirstSlice()
+        val (settle, settled) = rig.stopAndRunUntil("SETTLE")
+
+        rig.editor.type(0, rig.editor.text.length, "")
+        rig.engine.complete(settle, settled)
+
+        assertEquals(1, rig.sent)
+        assertEquals("", rig.editor.text)
+    }
+
+    @Test
+    fun given_text_typed_right_after_the_stop_when_the_settle_returns_then_both_are_kept() {
+        val rig = Rig(FakeEditor(""), Clock(), cfg, words("a"), "", "", words("b"))
+        rig.decodeFirstSlice()
+        val (settle, settled) = rig.stopAndRunUntil("SETTLE")
+
+        rig.editor.type(rig.editor.text.length, 0, " bye")
+        rig.engine.complete(settle, settled)
+
+        assertEquals(words("b") + " bye", rig.editor.text)
+        assertEquals("applied", rig.engine.result().settle)
+    }
+
+    @Test
+    fun given_a_space_the_user_typed_when_the_next_words_are_written_then_no_second_space_is_added() {
+        val clock = Clock()
+        val rig = Rig(FakeEditor(""), clock, cfg, words("a"), words("b"))
+        rig.decodeFirstSlice()
+        rig.editor.type(rig.editor.text.length, 0, " ")
+        rig.doc.sync()
+        clock.now = 1_000
+
+        rig.engine.setProvisional("b0 b1")
+        assertEquals(words("a") + " b0 b1", rig.editor.text)
+        rig.slicer.feed(audio(3.0, 3.0))
+        val job = checkNotNull(rig.engine.next())
+        rig.engine.complete(job, job.run())
+
+        assertEquals(words("a") + " " + words("b"), rig.editor.text)
     }
 }

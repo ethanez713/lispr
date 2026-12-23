@@ -9,6 +9,7 @@ class FieldDocument(private val port: EditorPort, private val clock: () -> Long 
     private var mirror: FieldMirror? = null
     private var lastOutsideEditAt: Long? = null
     private var outsideSinceWrite = false
+    private var released = false
 
     /** Writes the take made, and changes it did not make. */
     var writes = 0
@@ -30,7 +31,15 @@ class FieldDocument(private val port: EditorPort, private val clock: () -> Long 
         return outsideSinceWrite && field.text.getOrNull(field.selectionStart - 1)?.isLetterOrDigit() == true
     }
 
-    override fun read(): DocState? = whole()?.let { DocState(it.text, it.selectionStart, it.selectionEnd) }
+    override fun read(): DocState? {
+        val field = whole() ?: return null
+        reportChange(field)
+        return DocState(field.text, field.selectionStart, field.selectionEnd)
+    }
+
+    override fun release() {
+        released = true
+    }
 
     /** Reads the field and reports what changed since the last read; false when the field is gone or only partly readable. */
     fun sync(): Boolean {
@@ -41,8 +50,13 @@ class FieldDocument(private val port: EditorPort, private val clock: () -> Long 
 
     override fun replace(from: Int, to: Int, text: String): Boolean {
         val field = whole() ?: return false
+        // The caller's offsets are for the text it read. A key can land between that read and this one.
+        val late = reportChange(field)
+        return !released && write(field, late?.shift(from) ?: from, late?.shift(to) ?: to, text)
+    }
+
+    private fun write(field: FieldText, from: Int, to: Int, text: String): Boolean {
         if (from < 0 || to < from || to > field.text.length) return false
-        reportChange(field)
         val start = moved(field.selectionStart, from, to, text.length)
         val end = moved(field.selectionEnd, from, to, text.length)
         if (!port.replace(from, to, text, start, end)) return false
@@ -54,18 +68,24 @@ class FieldDocument(private val port: EditorPort, private val clock: () -> Long 
 
     private fun whole(): FieldText? = port.read()?.takeIf { it.whole }
 
-    private fun reportChange(field: FieldText) {
+    private fun reportChange(field: FieldText): Edit? {
         val seen = mirror
         if (seen == null) {
             mirror = FieldMirror(field.text, field.selectionStart, field.selectionEnd)
-            return
+            return null
         }
-        seen.sync(field.text, field.selectionStart, field.selectionEnd)?.let {
+        return seen.sync(field.text, field.selectionStart, field.selectionEnd)?.also {
             lastOutsideEditAt = clock()
             outsideSinceWrite = true
             outsideEdits++
             onEdit?.invoke(it)
         }
+    }
+
+    private fun Edit.shift(offset: Int) = when {
+        offset <= at -> offset
+        offset >= at + deleted -> offset + inserted - deleted
+        else -> at
     }
 
     /** A caret at or after [to] shifts with the text; one inside the replaced span goes to the span's new end. */

@@ -117,6 +117,8 @@ class TakeEngine(
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Whether the stop settles the take; a field take does, and the debug replay asks for it in memory. */
     private val settles: Boolean = document is FieldDocument,
+    /** False for a single-line field, where an app may read a line break as Enter, and Enter as send. */
+    private val multiLine: Boolean = true,
 ) {
     /** The region's text, after every change the take made. */
     var onText: ((String) -> Unit)? = null
@@ -206,7 +208,7 @@ class TakeEngine(
 
     private fun applyEdit(edit: Edit) {
         val sent = emptiesField(edit)
-        if (edit.at <= region.end && edit.at + edit.deleted >= region.start) editsInside++
+        if (insideRegion(edit)) editsInside++
         val span = provisional
         region.apply(edit)
         if (span != null) {
@@ -214,8 +216,16 @@ class TakeEngine(
             provisional = span.apply(edit).takeIf { it.start < it.end }
         }
         onWoken?.invoke()
-        if (sent) onSent?.invoke()
+        if (sent) {
+            document.release()
+            onSent?.invoke()
+        }
     }
+
+    /** Text typed at the region's end is the take's while it records and the user's own once it has stopped. */
+    private fun insideRegion(edit: Edit): Boolean =
+        if (edit.deleted == 0) edit.at > region.start && (edit.at < region.end || edit.at == region.end && !stopping)
+        else edit.at < region.end && edit.at + edit.deleted > region.start
 
     private fun emptiesField(edit: Edit): Boolean {
         val field = document as? FieldDocument ?: return false
@@ -243,7 +253,7 @@ class TakeEngine(
      */
     fun setProvisional(text: String) {
         if (document !is FieldDocument) return
-        requestedPreview = text
+        requestedPreview = Pipeline.stripHidden(text)
         previewDirty = true
         flushProvisional()
     }
@@ -259,7 +269,7 @@ class TakeEngine(
         val span = provisional
         val from = (span?.start ?: region.end).coerceIn(0, text.length)
         val to = (span?.end ?: from).coerceIn(from, text.length)
-        val written = leadProvisional(preview, text)
+        val written = if (preview.isEmpty()) "" else Pipeline.takeOpener(text, from) + preview
         if (text.substring(from, to) == written) {
             previewDirty = false
             if (written.isEmpty()) provisional = null
@@ -304,6 +314,7 @@ class TakeEngine(
         detaching = false
     }
 
+    /** The document's text, once the region has followed every edit in it: take offsets after this call, not before. */
     private fun readText(): String = document.read()?.text ?: run {
         detach()
         document.read()!!.text
@@ -351,6 +362,8 @@ class TakeEngine(
         region.reopen()
         region.abandonFlight()
         silenceFrom = slicer.sampleCount
+        // Samples stop while the microphone is closed and the clock does not, so the start is measured afresh.
+        synchronized(timing) { recordingStartMs = null }
         settleGeneration++
         settleQueued = false
         flushProvisional()
@@ -448,7 +461,7 @@ class TakeEngine(
             }
             when {
                 plan.local -> applyLocal(plan)
-                !plan.speculative && plan.target in kept -> applyKept(plan)
+                !plan.speculative && plan.target in kept -> applyKept(text, plan)
                 else -> return cleanJob(plan, moment)
             }
         }
@@ -560,10 +573,9 @@ class TakeEngine(
 
     private fun writeSettled(settled: Settled): String {
         if (settled.generation != settleGeneration) return "abandoned"
-        if (detached) return "detached"
-        if (editsInside > 0) return "edited"
         val text = readText()
         if (detached) return "detached"
+        if (editsInside > 0) return "edited"
         val from = textStart
         val to = region.end
         val before = if (from in 0..text.length) text.substring(0, from) else ""
@@ -586,19 +598,16 @@ class TakeEngine(
 
     private fun completeDecode(job: Job, decoded: Decoded) {
         val slice = job.slice!!
+        asrMs += decoded.ms
+        if (decoded.usedContext) contextDecodes++
+        if (decoded.fellBack) contextFallbacks++
         if (fillerTail(slice, decoded.text)) {
-            asrMs += decoded.ms
-            if (decoded.usedContext) contextDecodes++
-            if (decoded.fellBack) contextFallbacks++
             logAsr(job, slice, decoded, "filler", decoded.text, null)
             if (stopping) dropProvisional()
             onCovered?.invoke(slice[1].toDouble() / Slicer.SAMPLE_RATE, raw)
             onText?.invoke(regionText())
             return
         }
-        asrMs += decoded.ms
-        if (decoded.usedContext) contextDecodes++
-        if (decoded.fellBack) contextFallbacks++
         val text = readText()
         var from = region.end
         val heard = raw
@@ -613,24 +622,19 @@ class TakeEngine(
         if (join.endChanged) {
             val at = region.end - join.endRemoved
             val removed = previous.takeLast(join.endRemoved)
-            if (decoded.mark != null && previous.isNotEmpty()) {
-                if (at >= region.cleanEnd && text.startsWith(removed, at)) {
-                    from = at
-                    prefix = join.endPrefix
-                    replacing = true
-                }
-            } else if (at >= region.cleanEnd && at <= text.length && text.startsWith(removed, at)) {
+            if (at >= region.cleanEnd && text.startsWith(removed, at)) {
                 from = at
+                prefix = join.endPrefix
                 replacing = true
             }
         }
         val opener = when {
             sliceText.isEmpty() -> ""
-            replacing || texts.drop(attachedFrom).any { it.isNotEmpty() } -> " "
-            else -> Pipeline.takeOpener(text, region.start)
+            replacing -> " "
+            else -> Pipeline.takeOpener(text, from)
         }
         var first = texts.drop(attachedFrom).none { it.isNotEmpty() } && sliceText.isNotEmpty()
-        if (first) sliceText = Pipeline.continuing(sliceText, text.substring(0, region.start) + opener, region.start + opener.length)
+        if (first) sliceText = Pipeline.continuing(sliceText, text.substring(0, from) + opener, from + opener.length)
         var written = prefix + opener + sliceText
         if (sliceText.isNotEmpty()) texts += sliceText
         val through = provisional?.let { if (it.start > region.end) region.end else maxOf(region.end, it.end) } ?: region.end
@@ -638,7 +642,7 @@ class TakeEngine(
         if (wrote) {
             if (!writeSlice(from, written)) {
                 detach()
-                attachedFrom = texts.size - 1
+                if (sliceText.isNotEmpty()) attachedFrom = texts.size - 1
                 first = false
                 from = 0
                 written = sliceText
@@ -684,6 +688,7 @@ class TakeEngine(
     private fun completeClean(job: Job, cleaned: Cleaned) {
         val plan = job.plan!!
         abandonSpoken = null
+        val documentText = readText()
         cleanMs += cleaned.ms
         if (plan.speculative) idleCleans++
         val flight = region.flight
@@ -699,7 +704,6 @@ class TakeEngine(
         }
         when {
             flight?.abandoned == true -> {
-                val dirty = flight.dirty
                 region.dropFlight()
                 record("abandoned", cleaned.text)
             }
@@ -718,51 +722,53 @@ class TakeEngine(
             }
             else -> {
                 val text = cleaned.text ?: Spoken.convert(plan.target, cfg.nameMap)
-                apply(flight.from, flight.to, text, plan)
-                record(if (cleaned.text == null || cleaned.rejected != null) "fallback" else "applied", text)
+                val written = apply(documentText, flight.from, flight.to, text, plan)
+                record(if (!written) "dropped" else if (cleaned.text == null || cleaned.rejected != null) "fallback" else "applied", text)
             }
         }
     }
 
-    private fun applyKept(plan: CleanPlan) {
+    private fun applyKept(text: String, plan: CleanPlan) {
         region.flightOver(plan.from, plan.to)
         idleHits++
-        apply(plan.from, plan.to, kept.getValue(plan.target).text, plan)
+        apply(text, plan.from, plan.to, kept.getValue(plan.target).text, plan)
     }
 
     private fun applyLocal(plan: CleanPlan) {
         region.flightOver(plan.from, plan.to)
-        val text = Spoken.convert(plan.target, cfg.nameMap)
-        replaceDocument(plan.from, plan.to, text)
+        val text = fitted(Spoken.convert(plan.target, cfg.nameMap))
+        if (!replaceDocument(plan.from, plan.to, text)) {
+            detach()
+            return
+        }
         region.flightReplaced(text.length)
         onText?.invoke(regionText())
     }
 
-    /** Writes [output] over the flight, set off from the cleaned text before it as `Pipeline.joinCleaned` sets chunks off. */
-    private fun apply(from: Int, to: Int, output: String, plan: CleanPlan) {
-        val text = readText()
+    /** [text] as the field takes it, before any of it is written: a line break that reaches a single-line field may already have sent it. */
+    private fun fitted(text: String): String = if (document is FieldDocument) Pipeline.forField(text, multiLine) else text
+
+    /** Writes [output] over the flight in [text], the document as just read, set off from the cleaned text before it as `Pipeline.joinCleaned` sets chunks off. False when the document would not take it. */
+    private fun apply(text: String, from: Int, to: Int, output: String, plan: CleanPlan): Boolean {
         val target = plan.target
         val cleanedBefore = text.substring(region.start + lead, region.cleanEnd.coerceAtLeast(region.start + lead))
         val unit = Pipeline.isCorrectionUnit(target, cfg.selfCorrectionCues)
         val separator = Pipeline.joinSeparator(cleanedBefore, output, previousInline, unit)
+        val written = fitted(separator + Pipeline.continuing(output, text.substring(0, from) + separator, from + separator.length))
+        if (!replaceDocument(from, to, written)) {
+            detach()
+            return false
+        }
         previousInline = unit
         chunks += target
         outputs += output
-        val written = separator + Pipeline.continuing(output, text.substring(0, from) + separator, from + separator.length)
-        replaceDocument(from, to, written)
         region.flightReplaced(written.length)
         onText?.invoke(regionText())
+        return true
     }
 
     private fun completeLoad(job: Job, loaded: Loaded) {
         jobs(JobRecord("load", job.moment.name.lowercase(), loaded.ms, null, null, "applied"))
-    }
-
-    /** The opener a slice would take: a space once the take has words, otherwise [Pipeline.takeOpener]. */
-    private fun leadProvisional(preview: String, text: String): String {
-        if (preview.isEmpty()) return ""
-        val opener = if (texts.drop(attachedFrom).any { it.isNotEmpty() }) " " else Pipeline.takeOpener(text, region.start)
-        return opener + preview
     }
 
     /**
@@ -801,7 +807,8 @@ class TakeEngine(
         provisional = Span(span.start + delta, span.end + delta).takeIf { it.start < it.end }
     }
 
-    private fun dropProvisional() {
+    /** Takes the preview words back out of the field: no decode will replace them. */
+    fun dropProvisional() {
         val span = provisional
         clearProvisional()
         if (span == null) return

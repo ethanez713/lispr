@@ -253,7 +253,7 @@ class TakeController(
             if (fieldDoc != null) WholePolicy(cfg, tapField.style) else ChunkPolicy(cfg, tapField.style), cfg,
             style = tapField.style,
             jobs = { writeJob(take.id, it) }, prepareCleaner = models::prepareCleaner,
-            nowMs = SystemClock::elapsedRealtime,
+            nowMs = SystemClock::elapsedRealtime, multiLine = tapField.multiLine ?: true,
         ).also {
             it.onText = if (fieldDoc != null) null else bubbleText::region
             it.onCovered = bubbleText::covered
@@ -354,6 +354,8 @@ class TakeController(
         run.result = result
         val doc = run.fieldDoc
         if (doc != null && !run.detached && doc.read() == null) run.engine.detach()
+        // That read can find the message sent, which has ended the take.
+        if (current.ended) return
         when {
             doc == null -> deliverThroughLadder(current, run, result)
             run.detached -> deliverUnwritten(current, run, result)
@@ -523,6 +525,7 @@ class TakeController(
     }
 
     private fun logDiscard(current: TakeSession, run: Run, reason: DiscardReason, trigger: String?) {
+        run.engine.dropProvisional()
         stampTextTiming(current, run, writingNow = false)
         log.write(
             "discard", run.take.id, "reason" to reason.logName, *current.endingFields(trigger), "clean_policy" to run.engine.policyName,

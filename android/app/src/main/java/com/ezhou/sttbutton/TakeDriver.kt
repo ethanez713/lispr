@@ -138,6 +138,8 @@ class TakeDriver(
                 if (ended) return
             }
             val job = engine.next()
+            // Planning reads the field, which can show that the message was sent and end the take.
+            if (ended) return
             if (job == null) {
                 if (engine.stopping) finishNow()
                 return
