@@ -10,7 +10,7 @@ import org.junit.Test
 class ImeLanguageTest {
     @Test
     fun given_enabledEnglishLayout_when_resolved_then_english() =
-        assertTrue(ImeLanguage.isEnglish("en-US", "en_US"))
+        assertEquals(true, ImeLanguage.isEnglish("en-US", "en_US"))
 
     @Test
     fun given_implicitSubtypeWithEmptyTag_when_resolved_then_localeDecides() =
@@ -19,11 +19,11 @@ class ImeLanguageTest {
     @Test
     fun given_pinyinLayout_when_resolved_then_notEnglish() =
         // Its physical-keyboard tag is `en`; only the language tag and locale may decide.
-        assertFalse(ImeLanguage.isEnglish("zh-CN", "zh_CN"))
+        assertEquals(false, ImeLanguage.isEnglish("zh-CN", "zh_CN"))
 
     @Test
     fun given_implicitChineseSubtype_when_resolved_then_notEnglish() =
-        assertFalse(ImeLanguage.isEnglish("", "zh_CN"))
+        assertEquals(false, ImeLanguage.isEnglish("", "zh_CN"))
 
     @Test
     fun given_emptyTagAndLocale_when_resolved_then_unknown() =
@@ -31,15 +31,15 @@ class ImeLanguageTest {
 
     @Test
     fun given_britishLayout_when_resolved_then_english() =
-        assertTrue(ImeLanguage.isEnglish("en-GB", ""))
+        assertEquals(true, ImeLanguage.isEnglish("en-GB", ""))
 
     @Test
     fun given_upperCaseUnderscoreLocale_when_resolved_then_english() =
-        assertTrue(ImeLanguage.isEnglish("", "EN_us"))
+        assertEquals(true, ImeLanguage.isEnglish("", "EN_us"))
 
     @Test
     fun given_threeLetterCodeStartingWithEn_when_resolved_then_notEnglish() =
-        assertFalse(ImeLanguage.isEnglish("eng", ""))
+        assertEquals(false, ImeLanguage.isEnglish("eng", ""))
 }
 
 class FieldPolicyTest {

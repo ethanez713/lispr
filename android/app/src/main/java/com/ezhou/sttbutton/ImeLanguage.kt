@@ -13,5 +13,6 @@ object ImeLanguage {
         return source.replace('_', '-').substringBefore('-').lowercase().takeIf { it.isNotEmpty() }
     }
 
-    fun isEnglish(languageTag: String?, locale: String?): Boolean = subtag(languageTag, locale) == "en"
+    /** Null when the subtype names no language. */
+    fun isEnglish(languageTag: String?, locale: String?): Boolean? = subtag(languageTag, locale)?.let { it == "en" }
 }

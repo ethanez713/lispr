@@ -159,8 +159,7 @@ class DictationService : AccessibilityService() {
             return null
         }
         @Suppress("DEPRECATION")
-        val subtag = ImeLanguage.subtag(subtype.languageTag, subtype.locale) ?: return null
-        return subtag == "en"
+        return ImeLanguage.isEnglish(subtype.languageTag, subtype.locale)
     }
 
     private fun reconcile() {

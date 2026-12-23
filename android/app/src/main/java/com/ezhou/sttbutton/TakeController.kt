@@ -318,13 +318,14 @@ class TakeController(
     private fun onEngineDone(current: TakeSession, run: TakeRun, result: LiveResult) {
         run.result = result
         val doc = run.fieldDoc
-        if (doc != null && !run.detached && doc.read() == null) run.engine.detach()
+        val written = doc?.takeUnless { run.detached }?.read()
+        if (doc != null && !run.detached && written == null) run.engine.detach()
         // That read can find the message sent, which has ended the take.
         if (current.ended) return
         when {
             doc == null -> deliverThroughLadder(current, run, result)
-            run.detached -> deliverUnwritten(current, run, result)
-            else -> deliverWritten(current, run, doc)
+            written == null -> deliverUnwritten(current, run, result)
+            else -> deliverWritten(current, run, doc, written)
         }
     }
 
@@ -336,20 +337,18 @@ class TakeController(
     }
 
     /** The dictation is in the field already; the stop only sets it as the ladder would have set an insert. */
-    private fun deliverWritten(current: TakeSession, run: TakeRun, doc: FieldDocument) {
-        val state = checkNotNull(doc.read())
+    private fun deliverWritten(current: TakeSession, run: TakeRun, doc: FieldDocument, state: DocState) {
         val end = run.engine.textEnd.coerceAtMost(state.text.length)
         val start = run.engine.textStart.coerceAtMost(end)
         val field = targetField(run)
         val dictated = state.text.substring(start, end)
-        val body = Documents.finalText(
+        val shaped = Documents.finalText(
             dictated, run.textBefore, state.text, FieldPolicy.multiLine(field?.isMultiLine ?: true, field?.inputType ?: 0),
             cfg, run.tapField.style,
         )
-        if (body != dictated) {
-            doc.replace(start, end, body)
-            run.engine.markFieldWrite()
-        }
+        val reshaped = shaped != dictated && doc.replace(start, end, shaped)
+        if (reshaped) run.engine.markFieldWrite()
+        val body = if (reshaped) shaped else dictated
         run.writtenSpan = Span(start, start + body.length)
         run.placement = PlannedText(field, state.text, body.trim())
         dispatch(current, TakeEvent.EngineFinished(if (body.isBlank()) Delivery.BLANK else Delivery.INSERT))

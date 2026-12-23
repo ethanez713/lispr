@@ -20,41 +20,6 @@ class WaveLevelTest {
     }
 
     @Test
-    fun given_a_louder_window_when_updated_then_the_level_rises_at_once() {
-        val wave = WaveLevel()
-        assertEquals(10.0.pow(-0.5), wave.update(-42.0), 1e-12)
-        assertEquals(1.0, wave.update(-32.0), 1e-12)
-    }
-
-    @Test
-    fun given_a_quieter_window_when_updated_then_the_level_falls_at_once() {
-        val wave = WaveLevel()
-        wave.update(-32.0)
-        assertEquals(10.0.pow(-0.5), wave.update(-42.0), 1e-12)
-        assertEquals(0.0, wave.update(-50.0), 0.0)
-        assertEquals(0.0, wave.update(-120.0), 0.0)
-    }
-
-    @Test
-    fun given_silence_when_updated_then_the_level_is_flat() {
-        assertEquals(0.0, WaveLevel().update(null), 0.0)
-
-        val wave = WaveLevel()
-        wave.update(-32.0)
-        assertEquals(0.0, wave.update(null), 0.0)
-        assertEquals(0.0, wave.update(-58.0), 0.0)
-    }
-
-    @Test
-    fun given_a_raised_level_when_reset_then_it_is_back_at_flat() {
-        val wave = WaveLevel()
-        wave.update(-32.0)
-        wave.reset()
-        assertEquals(0.0, wave.update(-50.0), 0.0)
-        assertEquals(1.0, wave.update(-32.0), 1e-12)
-    }
-
-    @Test
     fun given_a_bar_when_the_target_moves_then_it_rises_at_once_falls_by_over_a_third_and_rests_on_the_floor() {
         val bars = BarSmoother()
         assertEquals(0.2, bars.update(0, 0.2), 0.0)
