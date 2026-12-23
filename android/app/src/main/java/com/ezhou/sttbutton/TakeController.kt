@@ -497,7 +497,7 @@ class TakeController(
             *run.cost.lap().toTypedArray())
         val field = placement.field ?: return
         val caret = run.fieldDoc?.read()
-        track(take, field, placement.body, caret?.selectionEnd, run.writtenSpan)
+        track(take, field, placement.body, caret?.selectionEnd, run.writtenSpan, caret?.text)
     }
 
     /**
@@ -548,10 +548,12 @@ class TakeController(
         current.noteTextTiming(run.engine.provisionalWrites, first)
     }
 
-    private fun track(take: Take, field: AccessibilityNodeInfo, landed: String?, caretAfter: Int?, span: Span? = null) {
+    private fun track(take: Take, field: AccessibilityNodeInfo, landed: String?, caretAfter: Int?, span: Span? = null, text: String? = null) {
+        // The node can still hold the text from before the last write, so what the input connection read is preferred.
+        val current = text ?: inserter.textOf(field)
         val existing = tracker
-        if (existing != null && existing.takeId == take.id) existing.refresh(inserter.textOf(field))
-        else tracker = FieldTracker(take.id, field, inserter.textOf(field), landed, caretAfter, span)
+        if (existing != null && existing.takeId == take.id) existing.refresh(current)
+        else tracker = FieldTracker(take.id, field, current, landed, caretAfter, span)
     }
 
     private fun release(current: TakeSession, run: Run) {
