@@ -16,9 +16,9 @@ class StyleBookTest {
     private val defaultStyle = cfg.styles.getValue(Category.DEFAULT)
 
     private fun resolve(
-        pkg: String?, inputType: Int, multiLine: Boolean, hint: String? = null, viewId: String? = null,
+        pkg: String?, inputType: Int, multiLine: Boolean, viewId: String? = null,
         overrides: StyleOverrides = StyleOverrides(),
-    ) = StyleBook(cfg, overrides).resolve(pkg, inputType, multiLine, hint, viewId)
+    ) = StyleBook(cfg, overrides).resolve(pkg, inputType, multiLine, viewId)
 
     private fun url(viewId: String? = null, overrides: StyleOverrides = StyleOverrides()) =
         resolve("com.whatsapp", text or InputType.TYPE_TEXT_VARIATION_URI, multiLine = true, viewId = viewId, overrides = overrides)
@@ -191,10 +191,10 @@ class StyleBookTest {
     }
 
     @Test
-    fun given_a_hint_and_a_view_id_without_an_override_when_resolved_then_they_do_not_decide() {
+    fun given_a_view_id_without_an_override_when_resolved_then_it_does_not_decide() {
         val plain = resolve("com.whatsapp", text, multiLine = true)
 
-        assertEquals(plain, resolve("com.whatsapp", text, multiLine = true, hint = "Email address", viewId = "subject"))
+        assertEquals(plain, resolve("com.whatsapp", text, multiLine = true, viewId = "subject"))
     }
 
     @Test
@@ -264,8 +264,8 @@ class StyleBookTest {
             .setField("com.whatsapp", "com.whatsapp:id/entry", Category.NOTES)
         val book = StyleBook(cfg, store.overrides())
 
-        val url = book.resolve("com.whatsapp", text or InputType.TYPE_TEXT_VARIATION_URI, true, null, null)
-        val field = book.resolve("com.whatsapp", text or InputType.TYPE_TEXT_VARIATION_URI, true, null, "com.whatsapp:id/entry")
+        val url = book.resolve("com.whatsapp", text or InputType.TYPE_TEXT_VARIATION_URI, true, null)
+        val field = book.resolve("com.whatsapp", text or InputType.TYPE_TEXT_VARIATION_URI, true, "com.whatsapp:id/entry")
 
         assertEquals(StyleSource.INPUT_TYPE, url.source)
         assertEquals(Category.FORM, url.category)
@@ -285,8 +285,8 @@ class StyleBookTest {
         ))
         val book = StyleBook(cfg, store.overrides())
 
-        assertEquals(email.copy(cleanShort = true), book.resolve("com.google.android.gm", multi, true, null, null).style)
-        assertEquals(StyleSource.DEFAULT, book.resolve("com.example", multi, true, null, null).source)
-        assertEquals(Resolved(Category.CHAT, chat, StyleSource.FIELD), book.resolve("a", text, true, null, "b"))
+        assertEquals(email.copy(cleanShort = true), book.resolve("com.google.android.gm", multi, true, null).style)
+        assertEquals(StyleSource.DEFAULT, book.resolve("com.example", multi, true, null).source)
+        assertEquals(Resolved(Category.CHAT, chat, StyleSource.FIELD), book.resolve("a", text, true, "b"))
     }
 }

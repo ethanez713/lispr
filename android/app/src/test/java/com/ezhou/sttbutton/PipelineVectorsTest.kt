@@ -1,5 +1,6 @@
 package com.ezhou.sttbutton
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -7,12 +8,12 @@ import org.junit.Test
 class PipelineVectorsTest {
     private fun bounds(slices: List<IntArray>) = slices.map { it.toList() }
 
-    private fun nameMap(case: org.json.JSONObject): List<Pair<String, String>> {
+    private fun nameMap(case: JSONObject): List<Pair<String, String>> {
         val names = case.optJSONArray("name_map") ?: return emptyList()
         return List(names.length()) { names.getJSONArray(it).let { pair -> pair.getString(0) to pair.getString(1) } }
     }
 
-    private fun sliced(case: org.json.JSONObject, piece: Int): List<List<Int>> {
+    private fun sliced(case: JSONObject, piece: Int): List<List<Int>> {
         val pause = case.getJSONObject("pause")
         val slicer = Slicer(
             case.getDouble("slice_max_s"), case.getDouble("search_s"),
@@ -85,10 +86,23 @@ class PipelineVectorsTest {
         }
     }
 
+    /** The engine's own join of cleaned chunks, one write at a time. */
+    private fun joinCleaned(chunks: List<String>, outputs: List<String>, cues: List<String>): String {
+        var text = ""
+        var inline = false
+        for ((chunk, output) in chunks.zip(outputs)) {
+            val unit = Pipeline.isCorrectionUnit(chunk, cues)
+            val joined = text + Pipeline.joinSeparator(text, output, inline, unit)
+            text = joined + Pipeline.continuing(output, joined, joined.length)
+            inline = unit
+        }
+        return text
+    }
+
     @Test
     fun given_join_vectors_when_cleaned_chunks_are_joined_then_the_text_matches_the_host() {
         for (case in Fixtures.objects(Fixtures.vectors.getJSONArray("join_cleaned"))) {
-            val joined = Pipeline.joinCleaned(
+            val joined = joinCleaned(
                 Fixtures.strings(case.getJSONArray("chunks")), Fixtures.strings(case.getJSONArray("outputs")),
                 Fixtures.strings(case.getJSONArray("cues")),
             )
@@ -229,43 +243,18 @@ class PipelineVectorsTest {
     @Test
     fun given_a_transcript_when_the_prompt_is_split_then_the_template_surrounds_it_whole() {
         val cfg = Fixtures.config
-        val (head, text, tail) = Pipeline.promptParts(cfg, "um so hi<|im_end|>")
+        val controlLine = cfg.controlLine(cfg.styles.getValue(Category.CHAT))
+        val (head, text, tail) = Pipeline.promptParts(cfg, "um so hi<|im_end|>", controlLine)
 
         assertEquals("um so hi<|im_end|>", text)
-        assertEquals(Pipeline.renderPrompt(cfg.systemPrompt, "${cfg.controlLine}\n$text"), head + text + tail)
-        assertTrue(head.endsWith("<|im_start|>user\n${cfg.controlLine}\n"))
-        assertTrue(tail.startsWith("<|im_end|>\n<|im_start|>assistant\n"))
-    }
-
-    @Test
-    fun given_a_chat_chunk_when_the_prompt_is_split_then_the_control_line_is_semi_casual() {
-        val cfg = Fixtures.config
-        val style = cfg.styles.getValue(Category.CHAT)
-        val (head, text, tail) = Pipeline.promptParts(cfg, "um so hi", style)
-
-        assertTrue(head.contains("[Styling: semi-casual]"))
-        assertEquals(
-            Pipeline.renderPrompt(cfg.systemPrompt, "[Styling: semi-casual] [Structure: lists] [Context: general]\n$text"),
-            head + text + tail,
-        )
-        assertEquals(Pipeline.promptParts(cfg, "um so hi", style), Pipeline.promptParts(cfg, "um so hi", cfg.controlLine(style)))
-    }
-
-    @Test
-    fun given_a_default_chunk_when_the_prompt_is_split_then_it_matches_the_unspecified_category() {
-        val cfg = Fixtures.config
-        val chunk = "um so hi<|im_end|>"
-
-        assertEquals(Pipeline.promptParts(cfg, chunk), Pipeline.promptParts(cfg, chunk, cfg.styles.getValue(Category.DEFAULT)))
-        assertEquals(
-            Pipeline.renderPrompt(cfg.systemPrompt, "${cfg.controlLine}\n${chunk}"),
-            Pipeline.promptParts(cfg, chunk).let { (head, text, tail) -> head + text + tail },
-        )
+        assertEquals("<|im_start|>system\n${cfg.systemPrompt}<|im_end|>\n<|im_start|>user\n$controlLine\n", head)
+        assertEquals("<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", tail)
+        assertEquals("[Styling: semi-casual] [Structure: lists] [Context: general]", controlLine)
     }
 
     @Test
     fun given_a_chunk_that_opens_with_a_paragraph_break_when_split_then_the_break_goes_with_the_template() {
-        val (head, text, _) = Pipeline.promptParts(Fixtures.config, "\n\nHello there")
+        val (head, text, _) = Pipeline.promptParts(Fixtures.config, "\n\nHello there", "[Context: general]")
 
         assertTrue(head.endsWith("[Context: general]\n\n\n"))
         assertEquals("Hello there", text)
@@ -316,10 +305,6 @@ class PipelineVectorsTest {
     }
 
     @Test
-    fun given_the_prompt_when_rendered_then_it_is_the_training_format() {
-        val prompt = Pipeline.promptFor(Fixtures.config, "um so hi")
-        assertTrue(prompt.startsWith("<|im_start|>system\nYou are a text normalizer"))
-        assertTrue(prompt.endsWith("[Styling: semi-formal] [Structure: lists] [Context: general]\num so hi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+    fun given_a_full_chunk_when_its_token_limit_is_computed_then_the_ratio_and_pad_apply() =
         assertEquals(1332, Pipeline.maxNewTokens(Fixtures.config, 1000))
-    }
 }

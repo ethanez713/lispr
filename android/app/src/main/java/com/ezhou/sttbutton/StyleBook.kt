@@ -33,8 +33,7 @@ class StyleBook(cfg: PipelineConfig, private val overrides: StyleOverrides = Sty
     private val styles = cfg.styles
     private val takeStyle = TakeStyle(cfg.appCategories)
 
-    /** [hint] does not choose a style; it is logged with the take. */
-    fun resolve(pkg: String?, inputType: Int, multiLine: Boolean, hint: String?, viewId: String?): Resolved {
+    fun resolve(pkg: String?, inputType: Int, multiLine: Boolean, viewId: String?): Resolved {
         if (pkg != null && viewId != null) {
             overrides.fields[StyleOverrides.fieldKey(pkg, viewId)]?.let { return resolved(it, StyleSource.FIELD) }
         }

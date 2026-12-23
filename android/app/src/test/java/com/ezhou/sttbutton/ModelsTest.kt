@@ -47,7 +47,7 @@ class ModelsTest {
     @Test
     fun given_a_recognizer_that_failed_to_load_when_asked_then_the_models_are_not_reusable() {
         val models = Models({ error("no model") }, { cleaner }, { logs += it })
-        models.awaitRecognizerLoaded()
+        runCatching { models.recognizer.recognize(RecognizeRequest(FloatArray(1))) }
 
         assertEquals(false, models.reusable)
         models.close()

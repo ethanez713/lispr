@@ -128,14 +128,14 @@ class TakeController(
     private fun readTapField(pkg: String, field: AccessibilityNodeInfo?, book: StyleBook): TapField {
         if (field == null) {
             // No input type to read. multiLine keeps that from classifying as a form, so only the package decides.
-            val resolved = book.resolve(pkg, 0, true, null, null)
+            val resolved = book.resolve(pkg, 0, true, null)
             return TapField(resolved.category, resolved.style, resolved.source, null, null, null, null)
         }
         val inputType = field.inputType
         val multiLine = FieldPolicy.multiLine(field.isMultiLine, inputType)
         val hint = field.hintText?.toString()
         val viewId = field.viewIdResourceName
-        val resolved = book.resolve(pkg, inputType, multiLine, hint, viewId)
+        val resolved = book.resolve(pkg, inputType, multiLine, viewId)
         return TapField(resolved.category, resolved.style, resolved.source, inputType, multiLine, hint, viewId)
     }
 

@@ -10,7 +10,7 @@ class ExitRecord(
     val pssKb: Long, val rssKb: Long, val description: String?,
 )
 
-/** Writes an `exit` line for each death of this app's process the log has not recorded yet (plan 07). */
+/** Writes an `exit` line for each death of this app's process the log has not recorded yet. */
 object ExitReasons {
     fun fresh(records: List<ExitRecord>, newestLoggedMs: Long?): List<ExitRecord> =
         records.filter { newestLoggedMs == null || it.timestampMs > newestLoggedMs }.sortedBy { it.timestampMs }

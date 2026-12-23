@@ -25,7 +25,4 @@ object FieldRead {
             else -> PARTIAL
         }
     }
-
-    /** The field's position of a selection offset in a read of kind [kind]. */
-    fun position(offset: Int, selection: Int): Int = maxOf(offset, 0) + selection
 }

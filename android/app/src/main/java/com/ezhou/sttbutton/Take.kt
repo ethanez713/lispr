@@ -22,9 +22,6 @@ class Take(val id: String, val pkg: String, val startedAtMs: Long) {
     var discardReason: DiscardReason? = null
         private set
 
-    /** True while a stop is in progress, until the take resumes or finishes. */
-    val busy: Boolean get() = state == TakeState.STOPPING
-
     val finished: Boolean get() = state == TakeState.INSERTED || state == TakeState.DISCARDED
 
     fun requestStop(): Boolean = move(TakeState.OPEN, TakeState.STOPPING)

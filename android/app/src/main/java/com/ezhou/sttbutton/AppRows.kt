@@ -40,9 +40,9 @@ object AppRows {
     }
 
     private fun resolve(book: StyleBook, pkg: String, field: SeenField?): Resolved {
-        if (field == null) return book.resolve(pkg, 0, true, null, null)
+        if (field == null) return book.resolve(pkg, 0, true, null)
         // A take with no field logs nulls; the tap resolves those as 0 and multi-line.
-        return book.resolve(pkg, inputTypeOf(field), multiLineOf(field), field.hint, field.viewId)
+        return book.resolve(pkg, inputTypeOf(field), multiLineOf(field), field.viewId)
     }
 
     private fun inputTypeOf(field: SeenField) = field.inputType ?: 0

@@ -19,10 +19,6 @@ enum class StyleSource { FIELD, INPUT_TYPE, APP, BUILTIN_APP, SHORT_MESSAGE, SIN
 internal data class Shipped(val category: Category, val source: StyleSource)
 
 class TakeStyle(private val appCategories: Map<String, Category>) {
-    /** [hint] and [viewId] are part of the field signal; no current rule reads them. */
-    fun classify(pkg: String?, inputType: Int, multiLine: Boolean, hint: String?, viewId: String?): Category =
-        shipped(pkg, inputType, multiLine).category
-
     /** The category the shipped rules give this field, and which rule. User overrides are not this class's. */
     internal fun shipped(pkg: String?, inputType: Int, multiLine: Boolean): Shipped {
         val kind = inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)

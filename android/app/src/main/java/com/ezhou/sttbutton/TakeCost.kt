@@ -17,7 +17,7 @@ interface CostProbe {
     fun threadCpuMs(): Long
 }
 
-/** The cost of one window of a take, from its first sample to the end of insertion (plan 07). */
+/** The cost of one window of a take, from its first sample to the end of insertion. */
 class TakeCost(private val probe: CostProbe) {
     private var lastSampleMs = 0L
     private var lastDrawUa = 0

@@ -748,7 +748,7 @@ class TakeEngine(
     /** [text] as the field takes it, before any of it is written: a line break that reaches a single-line field may already have sent it. */
     private fun fitted(text: String): String = if (document is FieldDocument) Pipeline.forField(text, multiLine) else text
 
-    /** Writes [output] over the flight in [text], the document as just read, set off from the cleaned text before it as `Pipeline.joinCleaned` sets chunks off. False when the document would not take it. */
+    /** Writes [output] over the flight in [text], the document as just read, set off from the cleaned text before it by [Pipeline.joinSeparator]. False when the document would not take it. */
     private fun apply(text: String, from: Int, to: Int, output: String, plan: CleanPlan): Boolean {
         val target = plan.target
         val cleanedBefore = text.substring(region.start + lead, region.cleanEnd.coerceAtLeast(region.start + lead))

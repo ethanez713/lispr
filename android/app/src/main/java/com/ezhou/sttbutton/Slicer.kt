@@ -80,18 +80,6 @@ class Slicer(
         slice
     }
 
-    /** Where the last non-silent window that ends at or before [sample] ends, or null. */
-    fun speechBefore(sample: Int): Int? = synchronized(this) {
-        var last = min(sample / WIN, speech.size) - 1
-        while (last >= 0 && !speech[last]) last--
-        if (last < 0) null else (last + 1) * WIN
-    }
-
-    /** Where the first non-silent window that starts at or after [sample] starts, or null. */
-    fun speechAfter(sample: Int): Int? = synchronized(this) {
-        (((sample + WIN - 1) / WIN) until speech.size).firstOrNull { speech[it] }?.let { it * WIN }
-    }
-
     fun copy(from: Int, to: Int): ShortArray = synchronized(this) { pcm.copyOfRange(from, to) }
 
     private fun append(chunk: ShortArray, length: Int) {

@@ -142,9 +142,6 @@ class Models(
 
     fun cleaner(): Cleaner = cleanerProxy
 
-    /** Blocks until the recognizer has loaded or failed to. */
-    fun awaitRecognizerLoaded() = recognizerReady.await()
-
     /** The streaming preview model, or null when it failed to load or the models were released. */
     fun awaitPreview(): OnlineRecognizer? {
         previewReady.await()

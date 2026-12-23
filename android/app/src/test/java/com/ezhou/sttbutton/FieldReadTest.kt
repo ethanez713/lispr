@@ -16,9 +16,4 @@ class FieldReadTest {
     @Test fun anotherOffsetIsPartial() = assertEquals(FieldRead.PARTIAL, FieldRead.classify(40, 10, 10, 60))
 
     @Test fun anUnknownSelectionIsPartial() = assertEquals(FieldRead.PARTIAL, FieldRead.classify(0, -1, -1, 5))
-
-    @Test fun aPositionTreatsAnUnknownOffsetAsZero() {
-        assertEquals(50, FieldRead.position(-1, 50))
-        assertEquals(12, FieldRead.position(0, 12))
-    }
 }

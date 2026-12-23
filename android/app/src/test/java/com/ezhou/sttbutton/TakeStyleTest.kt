@@ -13,8 +13,8 @@ class TakeStyleTest {
     private val multi = text or InputType.TYPE_TEXT_FLAG_MULTI_LINE
     private val style = TakeStyle(Fixtures.config.appCategories)
 
-    private fun classify(pkg: String?, inputType: Int, multiLine: Boolean, hint: String? = null, viewId: String? = null) =
-        style.classify(pkg, inputType, multiLine, hint, viewId)
+    private fun classify(pkg: String?, inputType: Int, multiLine: Boolean) =
+        style.shipped(pkg, inputType, multiLine).category
 
     @Test
     fun given_a_uri_field_when_classified_then_it_is_a_form() {
@@ -120,15 +120,6 @@ class TakeStyleTest {
     }
 
     @Test
-    fun given_a_hint_and_a_view_id_when_classified_then_they_do_not_decide() {
-        assertEquals(Category.CHAT, classify("com.whatsapp", text, multiLine = true, hint = "Email address", viewId = "subject"))
-        assertEquals(
-            classify(null, text, multiLine = false),
-            classify(null, text, multiLine = false, hint = "message", viewId = "com.example:id/chat"),
-        )
-    }
-
-    @Test
     fun given_a_non_text_field_whose_variation_bits_match_a_form_when_classified_then_it_is_not_a_form() {
         val numberPassword = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         assertEquals(Category.DEFAULT, classify(null, numberPassword, multiLine = true))
@@ -138,12 +129,11 @@ class TakeStyleTest {
     fun given_each_category_when_the_control_line_is_rendered_then_it_uses_that_styles_wording() {
         val cfg = Fixtures.config
         val lists = "[Styling: semi-formal] [Structure: lists] [Context: general]"
-        assertEquals(lists, cfg.controlLine)
-        assertEquals(lists, cfg.controlLine(Category.DEFAULT))
-        assertEquals("[Styling: semi-casual] [Structure: lists] [Context: general]", cfg.controlLine(Category.CHAT))
-        assertEquals(lists, cfg.controlLine(Category.EMAIL))
-        assertEquals(lists, cfg.controlLine(Category.NOTES))
-        assertEquals("[Styling: semi-formal] [Structure: prose] [Context: general]", cfg.controlLine(Category.FORM))
+        assertEquals(lists, cfg.controlLine(cfg.styles.getValue(Category.DEFAULT)))
+        assertEquals("[Styling: semi-casual] [Structure: lists] [Context: general]", cfg.controlLine(cfg.styles.getValue(Category.CHAT)))
+        assertEquals(lists, cfg.controlLine(cfg.styles.getValue(Category.EMAIL)))
+        assertEquals(lists, cfg.controlLine(cfg.styles.getValue(Category.NOTES)))
+        assertEquals("[Styling: semi-formal] [Structure: prose] [Context: general]", cfg.controlLine(cfg.styles.getValue(Category.FORM)))
     }
 
     @Test
@@ -170,8 +160,7 @@ class TakeStyleTest {
     @Test
     fun given_a_cleaner_without_a_control_line_when_rendered_then_it_is_absent() {
         val cfg = PipelineConfig(JSONObject(Fixtures.resource("pipeline.json")).put("cleaner", "qwen3.5-2b"))
-        assertNull(cfg.controlLine)
-        assertNull(cfg.controlLine(Category.CHAT))
+        assertNull(cfg.controlLine(cfg.styles.getValue(Category.CHAT)))
     }
 }
 

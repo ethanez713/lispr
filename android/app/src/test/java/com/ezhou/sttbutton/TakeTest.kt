@@ -9,13 +9,11 @@ class TakeTest {
     private fun take() = Take("id", "com.example", 0)
 
     @Test
-    fun given_an_open_take_when_stopped_then_it_is_busy_until_inserted() {
+    fun given_an_open_take_when_stopped_then_it_is_stopping_until_inserted() {
         val take = take()
-        assertFalse(take.busy)
         assertTrue(take.requestStop())
-        assertTrue(take.busy)
+        assertEquals(TakeState.STOPPING, take.state)
         assertTrue(take.markInserted())
-        assertFalse(take.busy)
         assertEquals(TakeState.INSERTED, take.state)
     }
 
@@ -25,7 +23,6 @@ class TakeTest {
         take.requestStop()
         assertTrue(take.resume())
         assertEquals(TakeState.OPEN, take.state)
-        assertFalse(take.busy)
         assertFalse(take.resume())
         assertTrue(take.requestStop())
         assertTrue(take.resume())

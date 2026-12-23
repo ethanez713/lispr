@@ -34,7 +34,6 @@ class PipelineConfig(json: JSONObject, names: JSONArray? = null) {
     internal val controlTemplate: String? = if (cleaner.isNull("control_line")) null else cleaner.getString("control_line")
     val styles: Map<Category, Style> = readStyles(json.getJSONObject("styles"))
     val appCategories: Map<String, Category> = readAppCategories(json.getJSONObject("app_categories"))
-    val controlLine: String? = renderControlLine(controlTemplate, styles.getValue(Category.DEFAULT))
     val maxNewTokensRatio = cleaner.getDouble("max_new_tokens_ratio")
     val maxNewTokensPad = cleaner.getInt("max_new_tokens_pad")
 
@@ -57,8 +56,6 @@ private fun readNameMap(names: JSONArray?): List<Pair<String, String>> =
     else List(names.length()) { i -> names.getJSONArray(i).let { it.getString(0) to it.getString(1) } }
 
 fun PipelineConfig.controlLine(style: Style): String? = renderControlLine(controlTemplate, style)
-
-fun PipelineConfig.controlLine(category: Category): String? = controlLine(styles.getValue(category))
 
 private fun readStyles(obj: JSONObject): Map<Category, Style> {
     val out = mutableMapOf<Category, Style>()
@@ -116,23 +113,11 @@ object Pipeline {
     private const val OPENING_MARKS = "([{\u201C\u2018"
     private val SENTENCE_ENDS_ASKED = listOf("?", "!")
 
-    fun renderPrompt(systemPrompt: String, userTurn: String): String =
-        "<|im_start|>system\n$systemPrompt$END_OF_TURN\n<|im_start|>user\n$userTurn$END_OF_TURN\n$ASSISTANT_NO_THINK"
-
-    fun promptFor(cfg: PipelineConfig, chunk: String): String = promptParts(cfg, chunk).let { (head, text, tail) -> head + text + tail }
-
     /**
-     * Mirrors `stt_button.cleaner.prompt_parts`: [promptFor] split around the transcript, so the template is
+     * Mirrors `stt_button.cleaner.prompt_parts`: the prompt split around the transcript, so the template is
      * tokenized with its special tokens and the transcript as plain text, which cannot close the user turn.
      * Line breaks that open the chunk go with the template, so the parts tokenize as the whole prompt does.
-     * The two-argument form uses the shipped default style.
      */
-    fun promptParts(cfg: PipelineConfig, chunk: String): Triple<String, String, String> =
-        promptParts(cfg, chunk, cfg.styles.getValue(Category.DEFAULT))
-
-    fun promptParts(cfg: PipelineConfig, chunk: String, style: Style): Triple<String, String, String> =
-        promptParts(cfg, chunk, cfg.controlLine(style))
-
     fun promptParts(cfg: PipelineConfig, chunk: String, controlLine: String?): Triple<String, String, String> {
         val text = chunk.trimStart('\n')
         return Triple(
@@ -522,20 +507,6 @@ object Pipeline {
         output.isEmpty() || cleanedBefore.isEmpty() -> ""
         (inline || unit) && !cleanedBefore.substringAfterLast('\n').startsWith("- ") -> " "
         else -> "\n\n"
-    }
-
-    /** Mirrors `stt_button.cleaner.join_cleaned`. */
-    fun joinCleaned(chunks: List<String>, outputs: List<String>, cues: List<String>): String {
-        val text = StringBuilder()
-        var inline = false
-        for ((chunk, output) in chunks.zip(outputs)) {
-            val unit = isCorrectionUnit(chunk, cues)
-            val separator = joinSeparator(text.toString(), output, inline, unit)
-            val joined = text.toString() + separator
-            text.append(separator).append(continuing(output, joined, joined.length))
-            inline = unit
-        }
-        return text.toString()
     }
 
     private fun pieces(sentences: List<String>, countTokens: (String) -> Int, maxTokens: Int): List<String> =
