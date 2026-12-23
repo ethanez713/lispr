@@ -16,11 +16,8 @@ import android.util.Log
 import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import org.json.JSONObject
 import java.io.File
-import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -42,7 +39,9 @@ class TakeController(
     private val configId by lazy {
         ConfigId.of(configBytes, ModelFiles.required.map { it to File(service.filesDir, it).length() })
     }
-    private val log = EditLog(File(service.filesDir, "logs/edits.jsonl")) { Log.e(tag, "edit log line lost", it) }
+    private val logFile = File(service.filesDir, "logs/edits.jsonl")
+    private val lines = EditLog(logFile) { Log.e(tag, "edit log line lost", it) }
+    private val log = TakeLog(lines)
     private val audio = service.getSystemService(AudioManager::class.java)
     private val media = MediaPause(AndroidFocusPort(audio))
     private val inserter = Inserter(service)
@@ -50,7 +49,7 @@ class TakeController(
 
     /** The latest take's session: open, ending, or flashing its failure on the button. */
     private var session: TakeSession? = null
-    private val runs = HashMap<TakeSession, Run>()
+    private val runs = HashMap<TakeSession, TakeRun>()
     private var fieldAtTap: AccessibilityNodeInfo? = null
     private var tapField = TapField(
         Category.DEFAULT, cfg.styles.getValue(Category.DEFAULT), StyleSource.DEFAULT, null, null, null, null,
@@ -63,40 +62,6 @@ class TakeController(
     private var parked: Models? = null
     private var shutDown = false
     private val releaseParked = Runnable { releaseParkedNow() }
-
-    private class Run(
-        val take: Take, val models: Models, val engine: TakeEngine, val driver: TakeDriver, val recorder: Recorder,
-        val cost: TakeCost, val sampler: CostSampler, val bubbleText: BubbleText, val preview: PreviewRecognizer,
-        val level: AudioLevel, val executor: ExecutorService, val category: Category,
-        val style: Style, val styleSource: StyleSource,
-        val fieldInputType: Int?, val fieldMultiLine: Boolean?, val fieldHint: String?, val fieldViewId: String?,
-    ) {
-        /** The field the take was started in. Text goes to the focused field, or to this one when nothing is. */
-        var field: AccessibilityNodeInfo? = null
-        var result: LiveResult? = null
-        var placement: Placement? = null
-        var stoppedAtMs = 0L
-
-        /** The document of a take written into its field, the editor it was begun in, and the field's text at the tap. */
-        var fieldDoc: FieldDocument? = null
-        var fieldId: FieldId? = null
-        var textBefore = ""
-        var fieldRead = FieldRead.NONE
-
-        /** Where the dictation sits in the field after the stop. */
-        var writtenSpan: Span? = null
-
-        /** The field went away mid-take, so the rest of the take collected in memory. */
-        var detached = false
-    }
-
-    private class TapField(
-        val category: Category, val style: Style, val source: StyleSource,
-        val inputType: Int?, val multiLine: Boolean?, val hint: String?, val viewId: String?,
-    )
-
-    /** Where a finished take's text goes, as the field stood when the engine finished. */
-    private class Placement(val field: AccessibilityNodeInfo?, val fieldText: String?, val body: String)
 
     private val open: TakeSession? get() = session?.takeIf { !it.ended }
 
@@ -174,7 +139,7 @@ class TakeController(
 
     private fun sessionSnapshot(): InputSession = (service.inputMethod as? SessionInputMethod)?.snapshot() ?: InputSession.EMPTY
 
-    private fun fieldRun(): Run? = open?.let { runs[it] }?.takeIf { it.fieldDoc != null && !it.detached }
+    private fun fieldRun(): TakeRun? = open?.let { runs[it] }?.takeIf { it.fieldDoc != null && !it.detached }
 
     /** The editor's text or selection changed: whatever made the change reaches the take's region. */
     fun onFieldChanged() {
@@ -185,7 +150,7 @@ class TakeController(
     /** Input started on an editor: another one than the take's ends its writes, the same one only syncs. */
     fun onInputStarted(session: InputSession, restarting: Boolean) {
         val run = fieldRun() ?: return
-        if (checkNotNull(run.fieldId).leftBy(session, restarting)) run.engine.detach() else onFieldChanged()
+        if (run.fieldId.leftBy(session, restarting)) run.engine.detach() else onFieldChanged()
     }
 
     private fun dispatch(current: TakeSession, event: TakeEvent) {
@@ -193,7 +158,7 @@ class TakeController(
         for (effect in current.on(event)) execute(current, run, effect)
     }
 
-    private fun execute(current: TakeSession, run: Run?, effect: TakeEffect) {
+    private fun execute(current: TakeSession, run: TakeRun?, effect: TakeEffect) {
         when (effect) {
             TakeEffect.StartTake -> startTake(current)
             TakeEffect.StopRecorder -> run?.let(::stopRecorder)
@@ -230,7 +195,7 @@ class TakeController(
         val (fieldRead, fieldOffset) = readField()
         val mediaActive = audio.isMusicActive
         val mediaFocus = if (media.pause()) "granted" else "failed"
-        log.write("start", take.id, "pkg" to take.pkg, "models_warm" to (warm != null), "config_id" to configId,
+        log.started(take.id, "pkg" to take.pkg, "models_warm" to (warm != null), "config_id" to configId,
             "field_read" to fieldRead, "field_offset" to fieldOffset,
             "proc_cpu_ms" to Process.getElapsedCpuTime(),
             "proc_age_ms" to SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime(),
@@ -247,7 +212,7 @@ class TakeController(
             fieldDoc ?: BufferDocument(), slicer, models.recognizer, models.cleaner(),
             if (fieldDoc != null) WholePolicy(cfg, tapField.style) else ChunkPolicy(cfg, tapField.style), cfg,
             style = tapField.style,
-            jobs = { writeJob(take.id, it) }, prepareCleaner = models::prepareCleaner,
+            jobs = { log.job(take.id, it) }, prepareCleaner = models::prepareCleaner,
             nowMs = SystemClock::elapsedRealtime, multiLine = tapField.multiLine ?: true,
         ).also {
             it.onText = if (fieldDoc != null) null else bubbleText::region
@@ -285,15 +250,10 @@ class TakeController(
             preview.offer(samples, length, slicer.paused)
         }
         val cost = TakeCost(AndroidCostProbe(service)).also { it.start() }
-        val run = Run(
-            take, models, engine, driver, recorder, cost, CostSampler(cost), bubbleText, preview, level, executor,
-            tapField.category, tapField.style, tapField.source, tapField.inputType, tapField.multiLine, tapField.hint, tapField.viewId,
+        val run = TakeRun(
+            take, tapField, models, engine, driver, recorder, cost, CostSampler(cost), bubbleText, preview, level, executor,
+            field, fieldDoc, taken, fieldRead, textBefore = fieldDoc?.read()?.text.orEmpty(),
         )
-        run.field = field
-        run.fieldDoc = fieldDoc
-        run.fieldId = taken
-        run.textBefore = fieldDoc?.read()?.text.orEmpty()
-        run.fieldRead = fieldRead
         runs[current] = run
         try {
             recorder.start()
@@ -330,7 +290,7 @@ class TakeController(
         return FieldRead.classify(surrounding.offset, surrounding.selectionStart, surrounding.selectionEnd, text.length) to surrounding.offset
     }
 
-    private fun stopRecorder(run: Run) {
+    private fun stopRecorder(run: TakeRun) {
         media.resume()
         try {
             run.recorder.stop()
@@ -339,7 +299,7 @@ class TakeController(
         }
     }
 
-    private fun startRecorder(current: TakeSession, run: Run) {
+    private fun startRecorder(current: TakeSession, run: TakeRun) {
         media.pause()
         try {
             run.recorder.start()
@@ -349,13 +309,13 @@ class TakeController(
         }
     }
 
-    private fun stopEngine(current: TakeSession, run: Run) {
+    private fun stopEngine(current: TakeSession, run: TakeRun) {
         Log.i(tag, "take stop trigger=${current.stopTrigger}")
         run.stoppedAtMs = SystemClock.elapsedRealtime()
         run.driver.stop()
     }
 
-    private fun onEngineDone(current: TakeSession, run: Run, result: LiveResult) {
+    private fun onEngineDone(current: TakeSession, run: TakeRun, result: LiveResult) {
         run.result = result
         val doc = run.fieldDoc
         if (doc != null && !run.detached && doc.read() == null) run.engine.detach()
@@ -369,14 +329,14 @@ class TakeController(
     }
 
     /** The field is gone: what was heard after the last write has nowhere to go but the clipboard. */
-    private fun deliverUnwritten(current: TakeSession, run: Run, result: LiveResult) {
+    private fun deliverUnwritten(current: TakeSession, run: TakeRun, result: LiveResult) {
         val body = shape(Pipeline.withoutSignOff(result.cleaned).trim(), run, casual = false, multiLine = null)
-        run.placement = Placement(null, null, body)
+        run.placement = PlannedText(null, null, body)
         dispatch(current, TakeEvent.EngineFinished(if (body.isBlank()) Delivery.BLANK else Delivery.NO_FIELD))
     }
 
     /** The dictation is in the field already; the stop only sets it as the ladder would have set an insert. */
-    private fun deliverWritten(current: TakeSession, run: Run, doc: FieldDocument) {
+    private fun deliverWritten(current: TakeSession, run: TakeRun, doc: FieldDocument) {
         val state = checkNotNull(doc.read())
         val end = run.engine.textEnd.coerceAtMost(state.text.length)
         val start = run.engine.textStart.coerceAtMost(end)
@@ -384,18 +344,18 @@ class TakeController(
         val dictated = state.text.substring(start, end)
         val body = Documents.finalText(
             dictated, run.textBefore, state.text, FieldPolicy.multiLine(field?.isMultiLine ?: true, field?.inputType ?: 0),
-            cfg, run.style,
+            cfg, run.tapField.style,
         )
         if (body != dictated) {
             doc.replace(start, end, body)
             run.engine.markFieldWrite()
         }
         run.writtenSpan = Span(start, start + body.length)
-        run.placement = Placement(field, state.text, body.trim())
+        run.placement = PlannedText(field, state.text, body.trim())
         dispatch(current, TakeEvent.EngineFinished(if (body.isBlank()) Delivery.BLANK else Delivery.INSERT))
     }
 
-    private fun deliverThroughLadder(current: TakeSession, run: Run, result: LiveResult) {
+    private fun deliverThroughLadder(current: TakeSession, run: TakeRun, result: LiveResult) {
         val take = run.take
         val field = targetField(run)
         val target = field?.let { TargetField(it.packageName?.toString(), it.isPassword, it.inputType) }
@@ -405,42 +365,23 @@ class TakeController(
         val signedOff = Pipeline.withoutSignOff(result.cleaned)
         val multiLine = field?.let { FieldPolicy.multiLine(it.isMultiLine, it.inputType) }
         val body = shape(signedOff, run, casual = fieldText != null && fieldText.isEmpty(), multiLine)
-        run.placement = Placement(field, fieldText, body)
+        run.placement = PlannedText(field, fieldText, body)
         dispatch(current, TakeEvent.EngineFinished(Delivery.of(body, target, takePkg)))
     }
 
-    private fun shape(text: String, run: Run, casual: Boolean, multiLine: Boolean?): String {
-        val style = run.style
+    private fun shape(text: String, run: TakeRun, casual: Boolean, multiLine: Boolean?): String {
+        val style = run.tapField.style
         val styled = Pipeline.styled(text, if (casual) style else style.copy(casual = false), cfg)
         val fitted = if (multiLine == null) styled else Pipeline.forField(styled, multiLine)
         return if (style.keepEnd) fitted else Pipeline.trimMessageEnd(fitted)
     }
 
-    private fun fieldLog(run: Run): Array<Pair<String, Any?>> = arrayOf(
-        "category" to run.category.name.lowercase(Locale.ROOT),
-        "style" to styleLog(run.style),
-        "style_source" to run.styleSource.name.lowercase(Locale.ROOT),
-        "field_input_type" to run.fieldInputType,
-        "field_multi_line" to run.fieldMultiLine,
-        "field_hint" to run.fieldHint,
-        "field_view_id" to run.fieldViewId,
-    )
-
-    private fun styleLog(style: Style) = JSONObject()
-        .put("styling", style.styling)
-        .put("structure", style.structure)
-        .put("casual", style.casual)
-        .put("lowercase_starts", style.lowercaseStarts)
-        .put("keep_end", style.keepEnd)
-        .put("clean_short", style.cleanShort)
-
-    private fun insert(current: TakeSession, run: Run, trigger: String) {
+    private fun insert(current: TakeSession, run: TakeRun, trigger: String) {
         if (run.fieldDoc != null && !run.detached) {
             logWritten(current, run, trigger)
             return
         }
         val take = run.take
-        val result = checkNotNull(run.result)
         val placement = checkNotNull(run.placement)
         val field = checkNotNull(placement.field)
         val fieldText = checkNotNull(placement.fieldText)
@@ -455,51 +396,16 @@ class TakeController(
         run.sampler.stop()
         val caretAfter = inserter.readCaret(field)
         stampTextTiming(current, run, writingNow = true)
-        log.write("insert", take.id,
-            "pkg" to take.pkg, *fieldLog(run), "raw" to result.raw, "cleaned" to body, "text_before" to outcome.textBefore,
-            "insert_path" to outcome.path, "landed" to outcome.landed,
-            "readback" to outcome.readback, "landed_count" to outcome.landedCount,
-            "attempts" to outcome.attempts, "copied" to outcome.copied,
-            "sel_before" to caretBefore, "sel_after" to caretAfter.end,
-            "asr_ms" to result.asrMs, "clean_ms" to result.cleanMs, "asr_backend" to "cpu", "clean_backend" to "cpu",
-            "audio_ms" to result.audioMs, "zero_ms" to run.level.zeroMs, "peak_dbfs" to run.level.peakDbfs,
-            "in_tokens" to result.inTokens, "out_tokens" to result.outTokens,
-            "clean_mode" to result.cleanMode, "clean_policy" to run.engine.policyName, "chunks" to result.chunks,
-            "idle_cleans" to result.idleCleans, "idle_hits" to result.idleHits, "cue" to result.cue,
-            "context_decodes" to result.contextDecodes, "context_fallbacks" to result.contextFallbacks, "drifts" to result.drifts, "rejects" to result.rejects,
-            "corrections" to result.corrections, "corrections_kept" to result.correctionsKept,
-            *current.endingFields(trigger),
-            "asr_ms_after_stop" to result.asrMsAfterStop, "clean_ms_after_stop" to result.cleanMsAfterStop,
-            "settle" to result.settle, "settle_ms" to result.settleMs, "settle_windows" to result.settleWindows,
-            "stop_to_insert_ms" to SystemClock.elapsedRealtime() - run.stoppedAtMs,
-            *run.cost.lap().toTypedArray())
+        log.inserted(current, run, trigger, body, outcome, caretBefore, caretAfter.end)
         track(take, field, if (outcome.readback == "landed") written else null, caretAfter.end.takeIf { caretAfter.known })
     }
 
-    private fun logWritten(current: TakeSession, run: Run, trigger: String) {
+    private fun logWritten(current: TakeSession, run: TakeRun, trigger: String) {
         val take = run.take
-        val result = checkNotNull(run.result)
         val placement = checkNotNull(run.placement)
         run.sampler.stop()
         stampTextTiming(current, run, writingNow = false)
-        log.write("insert", take.id,
-            "pkg" to take.pkg, *fieldLog(run), "raw" to result.raw, "cleaned" to placement.body, "text_before" to run.textBefore,
-            "insert_path" to "field", "field_read" to run.fieldRead, "readback" to null, "landed_count" to null, "attempts" to null,
-            "sel_before" to null, "sel_after" to null,
-            "writes" to run.fieldDoc?.writes, "writes_held" to run.driver.heldWrites, "held_max_ms" to run.driver.heldMaxMs,
-            "edits_seen" to run.fieldDoc?.outsideEdits,
-            "asr_ms" to result.asrMs, "clean_ms" to result.cleanMs, "asr_backend" to "cpu", "clean_backend" to "cpu",
-            "audio_ms" to result.audioMs, "zero_ms" to run.level.zeroMs, "peak_dbfs" to run.level.peakDbfs,
-            "in_tokens" to result.inTokens, "out_tokens" to result.outTokens,
-            "clean_mode" to result.cleanMode, "clean_policy" to run.engine.policyName, "chunks" to result.chunks,
-            "idle_cleans" to result.idleCleans, "idle_hits" to result.idleHits, "cue" to result.cue,
-            "context_decodes" to result.contextDecodes, "context_fallbacks" to result.contextFallbacks, "drifts" to result.drifts, "rejects" to result.rejects,
-            "corrections" to result.corrections, "corrections_kept" to result.correctionsKept,
-            *current.endingFields(trigger),
-            "asr_ms_after_stop" to result.asrMsAfterStop, "clean_ms_after_stop" to result.cleanMsAfterStop,
-            "settle" to result.settle, "settle_ms" to result.settleMs, "settle_windows" to result.settleWindows,
-            "stop_to_insert_ms" to SystemClock.elapsedRealtime() - run.stoppedAtMs,
-            *run.cost.lap().toTypedArray())
+        log.written(current, run, trigger, placement.body)
         val field = placement.field ?: return
         val caret = run.fieldDoc?.read()
         track(take, field, placement.body, caret?.selectionEnd, run.writtenSpan, caret?.text)
@@ -509,8 +415,7 @@ class TakeController(
      * The field the take was for is gone or belongs to another app, so the text has nowhere to go:
      * it is put on the clipboard and the user is told, instead of losing what they dictated.
      */
-    private fun copyUnplaced(current: TakeSession, run: Run, reason: DiscardReason, trigger: String) {
-        val result = checkNotNull(run.result)
+    private fun copyUnplaced(current: TakeSession, run: TakeRun, reason: DiscardReason, trigger: String) {
         val clip = checkNotNull(run.placement).body.trim()
         val copied = try {
             service.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("dictation", clip))
@@ -521,33 +426,16 @@ class TakeController(
         }
         if (copied) Toast.makeText(service, R.string.copied_to_clipboard, Toast.LENGTH_LONG).show()
         stampTextTiming(current, run, writingNow = false)
-        log.write("clipboard", run.take.id,
-            "pkg" to run.take.pkg, "reason" to reason.logName, *current.endingFields(trigger), "copied" to copied,
-            "raw" to result.raw, "text" to clip, "unwritten_chars" to clip.length.takeIf { run.detached },
-            "clean_mode" to result.cleanMode, "clean_policy" to run.engine.policyName,
-            "audio_ms" to result.audioMs, "zero_ms" to run.level.zeroMs, "peak_dbfs" to run.level.peakDbfs,
-            *run.cost.lap().toTypedArray())
+        log.unplaced(current, run, reason, trigger, clip, copied)
     }
 
-    private fun logDiscard(current: TakeSession, run: Run, reason: DiscardReason, trigger: String?) {
+    private fun logDiscard(current: TakeSession, run: TakeRun, reason: DiscardReason, trigger: String?) {
         run.engine.dropProvisional()
         stampTextTiming(current, run, writingNow = false)
-        log.write(
-            "discard", run.take.id, "reason" to reason.logName, *current.endingFields(trigger), "clean_policy" to run.engine.policyName,
-            "audio_ms" to run.level.audioMs, "zero_ms" to run.level.zeroMs, "peak_dbfs" to run.level.peakDbfs,
-            *run.cost.lap().toTypedArray(),
-        )
+        log.discarded(current, run, reason, trigger)
     }
 
-    private fun writeJob(takeId: String, record: JobRecord) {
-        log.write("job", takeId, "kind" to record.kind, "moment" to record.moment, "ms" to record.ms,
-            "in" to record.input, "out" to record.output, "outcome" to record.outcome,
-            "in_tokens" to record.inTokens, "out_tokens" to record.outTokens,
-            "from_ms" to record.fromMs, "to_ms" to record.toMs, "context" to record.context,
-            "reason" to record.reason, "wait_ms" to record.waitMs, "lag_ms" to record.lagMs)
-    }
-
-    private fun stampTextTiming(current: TakeSession, run: Run, writingNow: Boolean) {
+    private fun stampTextTiming(current: TakeSession, run: TakeRun, writingNow: Boolean) {
         val first = run.engine.firstWriteMs?.let { it - current.take.startedAtMs }
             ?: if (writingNow) SystemClock.elapsedRealtime() - current.take.startedAtMs else null
         current.noteTextTiming(run.engine.provisionalWrites, first)
@@ -557,11 +445,17 @@ class TakeController(
         // The node can still hold the text from before the last write, so what the input connection read is preferred.
         val current = text ?: inserter.textOf(field)
         val existing = tracker
-        if (existing != null && existing.takeId == take.id) existing.refresh(current)
-        else tracker = FieldTracker(take.id, field, current, landed, caretAfter, span)
+        if (existing != null && existing.takeId == take.id) existing.accept(current)
+        else tracker = FieldTracker(take.id, service, inserter, field, current, landed, caretAfter, span) { trackingEnded(take.id, it) }
     }
 
-    private fun release(current: TakeSession, run: Run) {
+    private fun trackingEnded(takeId: String, edited: TrackedEdit) {
+        tracker = null
+        log.edited(takeId, edited)
+        if (edited.corrected && File(takesDir, "$takeId.pcm").exists()) File(takesDir, "$takeId.corrected").createNewFile()
+    }
+
+    private fun release(current: TakeSession, run: TakeRun) {
         run.models.onCleanerLoaded = null
         Log.i(tag, "take end state=${run.take.state} reason=${run.take.discardReason?.logName}")
         run.sampler.stop()
@@ -572,7 +466,7 @@ class TakeController(
     }
 
     /** The preview and the models are let go once no job is using them. */
-    private fun settleAndPark(run: Run) {
+    private fun settleAndPark(run: TakeRun) {
         run.executor.shutdown()
         run.driver.abandon {
             thread(name = "take-end") {
@@ -582,7 +476,7 @@ class TakeController(
         }
     }
 
-    private fun targetField(run: Run): AccessibilityNodeInfo? = service.focusedField() ?: run.field?.takeIf { it.refresh() }
+    private fun targetField(run: TakeRun): AccessibilityNodeInfo? = service.focusedField() ?: run.field?.takeIf { it.refresh() }
 
     /** Redraws the bubble from the engine's and the preview thread's latest text, at most every [BUBBLE_MS]. */
     private fun scheduleBubble() {
@@ -595,7 +489,7 @@ class TakeController(
     }
 
     /** The preview words no decode has covered. A field take writes them; the post keeps that on the main thread. */
-    private fun postProvisional(run: Run) {
+    private fun postProvisional(run: TakeRun) {
         if (run.fieldDoc == null || run.detached) return
         run.engine.setProvisional(run.bubbleText.text().preview)
     }
@@ -626,65 +520,13 @@ class TakeController(
         thread(name = "models-close") { models.close() }
     }
 
-    fun logProcessExits() = ExitReasons.record(service, log, File(service.filesDir, "logs/edits.jsonl"))
+    fun logProcessExits() = ExitReasons.record(service, lines, logFile)
 
     fun shutdown() {
         shutDown = true
         releaseParkedNow()
         open?.let { dispatch(it, TakeEvent.Error) }
         tracker?.end()
-    }
-
-    /**
-     * Follows the field a take was inserted into, to log what the user sent. The latest non-empty
-     * text is kept because a field often clears on send, and it is written when focus leaves.
-     */
-    private inner class FieldTracker(
-        val takeId: String, private val field: AccessibilityNodeInfo, initial: String,
-        private val inserted: String?, caretAfter: Int?, knownSpan: Span? = null,
-    ) {
-        private var latest = initial
-        private val mirror = FieldMirror(initial)
-        private var span = knownSpan ?: inserted?.let { SpanLocator.find(initial, it, caretAfter) }
-        private val pkg = field.packageName?.toString()
-
-        init {
-            service.watchTextChanges(true)
-        }
-
-        fun refresh(text: String) = accept(text)
-
-        private fun accept(text: String) {
-            if (text.isEmpty()) return
-            latest = text
-            mirror.sync(text)?.let { edit -> span = span?.apply(edit) }
-        }
-
-        fun onEvent(event: AccessibilityEvent) {
-            when (event.eventType) {
-                AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> if (event.source == field) {
-                    event.source?.let(inserter::textOf)?.let(::accept)
-                }
-                AccessibilityEvent.TYPE_VIEW_FOCUSED -> if (event.source != field) end()
-                AccessibilityEvent.TYPE_WINDOWS_CHANGED ->
-                    if (service.focusedField()?.packageName?.toString() != pkg) end()
-            }
-        }
-
-        fun end() {
-            if (tracker !== this) return
-            tracker = null
-            service.watchTextChanges(false)
-            log.write("edit", takeId, "text_after" to latest, "span_start" to span?.start, "span_end" to span?.end)
-            markCorrected()
-        }
-
-        private fun markCorrected() {
-            val found = span ?: return
-            val now = latest.substring(found.start.coerceAtMost(latest.length), found.end.coerceAtMost(latest.length))
-            if (now == inserted) return
-            if (File(takesDir, "$takeId.pcm").exists()) File(takesDir, "$takeId.corrected").createNewFile()
-        }
     }
 
     private fun pruneTakeAudio(recording: String) {
