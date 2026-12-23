@@ -3,11 +3,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <!-- Debug builds only: runs files from files/selftest/ through the real pipeline for adb checks. -->
+    <!-- Debug builds only: runs files from files/selftest/ through the real pipeline for adb checks. The adb shell
+         holds DUMP and installed apps cannot, so only adb starts it. -->
     <application>
         <service
             android:name=".SelfTest"
             android:exported="true"
+            android:permission="android.permission.DUMP"
             android:foregroundServiceType="dataSync" />
     </application>
 </manifest>
