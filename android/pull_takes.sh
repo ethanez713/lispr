@@ -3,14 +3,16 @@
 # experiments.phone_replay. Audio already pulled stays after the phone has pruned it.
 set -euo pipefail
 
-source ~/android-tooling/env.sh
+[ ! -f ~/android-tooling/env.sh ] || source ~/android-tooling/env.sh
 S="$("$(dirname "$0")/test_device.sh")"
 PKG=com.ezhou.sttbutton
 OUT="$(cd "$(dirname "$0")/.." && pwd)/data/phone"
 
 mkdir -p "$OUT/takes"
-adb -s "$S" exec-out run-as "$PKG" cat files/logs/edits.jsonl > "$OUT/edits.jsonl"
+adb -s "$S" exec-out run-as "$PKG" cat files/logs/edits.jsonl > "$OUT/edits.jsonl.part"
+mv "$OUT/edits.jsonl.part" "$OUT/edits.jsonl"
 for name in $(adb -s "$S" shell run-as "$PKG" ls files/takes | tr -d '\r'); do
-    adb -s "$S" exec-out run-as "$PKG" cat "files/takes/$name" > "$OUT/takes/$name"
+    adb -s "$S" exec-out run-as "$PKG" cat "files/takes/$name" > "$OUT/takes/.part"
+    mv "$OUT/takes/.part" "$OUT/takes/$name"
 done
 echo "$OUT: $(wc -l < "$OUT/edits.jsonl") log lines, $(find "$OUT/takes" -name '*.pcm' | wc -l) takes"

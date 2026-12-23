@@ -1,4 +1,6 @@
-"""Download every model in config/models.json into $STT_MODEL_DIR and verify sha256.
+"""Download models from config/models.json into $STT_MODEL_DIR and verify sha256.
+
+    fetch_models.py [name...]     # every model when no name is given
 
 Rerunning re-verifies what is already present and downloads only what is missing.
 A null sha256 is filled in from the first download and must then be committed.
@@ -63,8 +65,12 @@ def main() -> int:
         return 0
     root = Path(os.environ.get("STT_MODEL_DIR") or sys.exit("set STT_MODEL_DIR"))
     manifest = json.loads(MODELS_JSON.read_text())
+    names = sys.argv[1:] or list(manifest)
+    if unknown := set(names) - set(manifest):
+        sys.exit(f"not in {MODELS_JSON.name}: {', '.join(sorted(unknown))}")
     filled = False
-    for name, spec in manifest.items():
+    for name in names:
+        spec = manifest[name]
         if "archive" in spec:
             archive = root / "_archives" / spec["archive"]["url"].rsplit("/", 1)[1]
             fetch(spec["archive"]["url"], archive, spec["archive"]["sha256"])

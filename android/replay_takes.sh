@@ -25,7 +25,7 @@ esac
 out="$1"
 shift
 
-source ~/android-tooling/env.sh
+[ ! -f ~/android-tooling/env.sh ] || source ~/android-tooling/env.sh
 S="$("$(dirname "$0")/test_device.sh")"
 PKG=com.ezhou.sttbutton
 STAGE=/data/local/tmp/stt_replay

@@ -11,7 +11,7 @@ set -euo pipefail
 kind="$1"
 name="$2"
 OUT="${OUT:-/tmp/selftest}"
-source ~/android-tooling/env.sh
+[ ! -f ~/android-tooling/env.sh ] || source ~/android-tooling/env.sh
 S="$("$(dirname "$0")/test_device.sh")"
 suffix=out.txt
 case "$kind" in wav) suffix=take.txt ;; asr) suffix=asr.txt ;; esac

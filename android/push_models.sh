@@ -5,7 +5,7 @@
 # phone after it; a file the phone already holds with that hash is skipped.
 set -euo pipefail
 
-source ~/android-tooling/env.sh
+[ ! -f ~/android-tooling/env.sh ] || source ~/android-tooling/env.sh
 MODELS="${STT_MODEL_DIR:-$HOME/models/stt_button}"
 PKG=com.ezhou.sttbutton
 STAGE=/data/local/tmp/stt_stage
