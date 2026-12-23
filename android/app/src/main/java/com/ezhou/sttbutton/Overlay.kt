@@ -42,6 +42,8 @@ class Overlay(
                 it.background = oval(style.color(mode))
             }
             onPlacementChanged()
+        } else if (key == KEY_HIDDEN) {
+            onPlacementChanged()
         }
     }.also(prefs::registerOnSharedPreferenceChangeListener)
     private val params = overlayParams(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -67,10 +69,10 @@ class Overlay(
     private fun settledKey(): String = screen().let { "settled_${it.width()}x${it.height()}" }
 
     fun show(bounds: Rect) {
-        val dragged = draggedPosition()
         val styled = style.bounds(Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom))
         params.width = styled.right - styled.left
         params.height = styled.bottom - styled.top
+        val dragged = draggedPosition()?.let { onScreen(it) }
         params.x = dragged?.x ?: styled.left
         params.y = dragged?.y ?: styled.top
         lastShown = Bounds(params.x, params.y, params.x + params.width, params.y + params.height)
@@ -109,6 +111,11 @@ class Overlay(
 
     private fun draggedPosition(): Point? =
         if (isDragged) Point(prefs.getInt(KEY_X, 0), prefs.getInt(KEY_Y, 0)) else null
+
+    /** A spot dragged to in the other orientation can lie outside this one. */
+    private fun onScreen(spot: Point): Point = screen().let {
+        Point(spot.x.coerceIn(0, maxOf(0, it.width() - params.width)), spot.y.coerceIn(0, maxOf(0, it.height() - params.height)))
+    }
 
     fun screen(): Rect = windowManager.currentWindowMetrics.bounds
 
@@ -149,12 +156,12 @@ class Overlay(
             DropZone.HIDE -> prefs.edit().remove(KEY_X).remove(KEY_Y).putBoolean(KEY_HIDDEN, true).apply()
             null -> prefs.edit().putInt(KEY_X, params.x).putInt(KEY_Y, params.y).apply()
         }
-        if (zone != null) onPlacementChanged()
+        if (zone == DropZone.RESET) onPlacementChanged()
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     private fun arcColor() = style.recordingRgb or (0xFF shl 24)
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun createView(): WaveButtonView = WaveButtonView(context, bands, mode).apply {
         setArcColor(arcColor())
         background = oval(style.color(mode))

@@ -207,9 +207,9 @@ class DictationService : AccessibilityService() {
         if (mic == null && root != null && voiceKeySeen) return removed("keyboard panel without a voice key")
         if (mic == null && root != null && imeTreeLoggedFor != ime.id) {
             imeTreeLoggedFor = ime.id
-            Log.i(TAG, "voice key not found; IME descriptions: ${MicLocator.descriptions(root)}")
+            Log.i(TAG, "voice key not found among ${MicLocator.describedNodes(root)} described nodes")
         }
-        show(mic ?: fallbackBounds(ime), atRest = motion == KeyboardMotion.RESTING)
+        show(mic ?: fallbackBounds(ime), atRest = motion == KeyboardMotion.RESTING, onMic = mic != null)
         val placement = when {
             overlay.isDragged -> "shown-dragged"
             mic != null -> "shown-on-node $mic"
@@ -228,7 +228,7 @@ class DictationService : AccessibilityService() {
 
     // The keyboard slides in over a few hundred ms, so the button waits at the last settled spot
     // until the keyboard is at rest; a dragged button ignores the microphone.
-    private fun show(bounds: Rect, atRest: Boolean) {
+    private fun show(bounds: Rect, atRest: Boolean, onMic: Boolean) {
         if (overlay.isDragged) {
             placement.reset()
             overlay.show(bounds)
@@ -237,7 +237,7 @@ class DictationService : AccessibilityService() {
         val read = Bounds(bounds.left, bounds.top, bounds.right, bounds.bottom)
         val wanted = placement.read(SystemClock.uptimeMillis(), read, overlay.rememberedBounds(), atRest)
         wanted.show?.let { overlay.show(Rect(it.left, it.top, it.right, it.bottom)) }
-        wanted.persist?.let(overlay::remember)
+        if (onMic) wanted.persist?.let(overlay::remember)
         wanted.settle?.let {
             Log.i(TAG, "settle remembered=${it.remembered} reads=${it.reads} settled_ms=${it.settledMs} moved_px=${it.movedPx}")
         }

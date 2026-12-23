@@ -23,12 +23,13 @@ object MicLocator {
         return null
     }
 
-    fun descriptions(root: AccessibilityNodeInfo): List<String> {
-        val found = mutableListOf<String>()
+    /** How many nodes carry a description: whether the tree was readable, without logging what it says. */
+    fun describedNodes(root: AccessibilityNodeInfo): Int {
+        var found = 0
         val queue = ArrayDeque(listOf(root))
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
-            node.contentDescription?.let { found += it.toString() }
+            if (node.contentDescription != null) found++
             for (i in 0 until node.childCount) node.getChild(i)?.let(queue::addLast)
         }
         return found
