@@ -126,10 +126,15 @@ class Models(
     }
 
     private val cleanerProxy = object : Cleaner {
-        override fun countTokens(text: String) = awaitCleaner().countTokens(text)
+        override fun countTokens(text: String) = awaitCleaner()?.countTokens(text) ?: Pipeline.wordCount(text)
         override val tokenCounter: ((String) -> Int)?
-            get() = cleanerModel?.takeUnless { closed }?.let { model -> { text: String -> model.countTokens(text) } }
-        override fun clean(request: CleanRequest) = awaitCleaner().clean(request)
+            get() = when {
+                closed -> null
+                cleanerFailure != null -> Pipeline::wordCount
+                else -> cleanerModel?.let { model -> { text: String -> model.countTokens(text) } }
+            }
+        // An empty clean is rejected, and the words are kept as recognized.
+        override fun clean(request: CleanRequest) = awaitCleaner().let { if (it == null) CleanResult("", 0) else it.clean(request) }
         override fun cancel() {
             cleanerModel?.cancel()
         }
@@ -202,12 +207,12 @@ class Models(
         }
     }
 
-    private fun awaitCleaner(): ClosableCleaner {
+    /** Null when the cleaner failed to load: a take without one still delivers its words. */
+    private fun awaitCleaner(): ClosableCleaner? {
         prepareCleaner("stop")
         cleanerReady.await()
-        cleanerFailure?.let { throw IllegalStateException("cleaner failed to load", it) }
         check(!closed) { "models released" }
-        return cleanerModel!!
+        return if (cleanerFailure != null) null else cleanerModel!!
     }
 
     override fun close() {

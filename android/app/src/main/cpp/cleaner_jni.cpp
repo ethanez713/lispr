@@ -14,7 +14,8 @@
 
 namespace {
 
-constexpr int N_CTX = 2048;
+// The prompt template, a chunk of chunk_max_tokens and the most it may generate (config/pipeline.json) fit.
+constexpr int N_CTX = 2560;
 constexpr int NGRAM = 3;
 constexpr int MGRAM = 16;
 
@@ -191,7 +192,7 @@ bool generate(Cleaner & c, const std::vector<llama_token> & prompt, int n_predic
         }
     }
     llama_batch_free(batch);
-    return ok && !c.cancel.load();
+    return ok && eos && !c.cancel.load();
 }
 
 }  // namespace
@@ -209,6 +210,7 @@ JNIEXPORT jlong JNICALL Java_com_ezhou_sttbutton_LlamaNative_load(JNIEnv * env, 
     }
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx = N_CTX;
+    cp.n_batch = N_CTX;  // generate() decodes the whole prompt as one batch
     cp.n_threads = threads;
     cp.n_threads_batch = threads;
     cp.n_outputs_max = MGRAM + 16;
@@ -234,7 +236,8 @@ JNIEXPORT jint JNICALL Java_com_ezhou_sttbutton_LlamaNative_countTokens(JNIEnv *
     return tokenize(*c, bytes_to_string(env, text), false, false).size();
 }
 
-// Returns the generated UTF-8 bytes, or null when cancelled or the prompt does not fit. The prompt is head,
+// Returns the generated UTF-8 bytes, or null when cancelled, when the prompt does not fit, or when the text was
+// cut off before the model ended it. The prompt is head,
 // text and tail; special tokens are parsed in the template around the transcript and never in the transcript,
 // so text that spells out <|im_end|> stays text.
 JNIEXPORT jbyteArray JNICALL Java_com_ezhou_sttbutton_LlamaNative_clean(

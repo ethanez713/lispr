@@ -195,6 +195,21 @@ def test_given_a_short_take_when_idle_then_nothing_is_cleaned():
     assert cleaner.calls == []
 
 
+def test_a_cleaner_that_dies_mid_take_leaves_the_words_as_heard(capsys):
+    from stt_button.live import LiveTake
+
+    class DeadServer(UppercaseCleaner):
+        def clean_chunk(self, chunk, cancelled=None):
+            raise ConnectionRefusedError("ollama is gone")
+
+    take = LiveTake(ScriptedRecognizer("Put it on the S20 Ultra please now"), lambda _block: DeadServer(), live_cfg())
+    take.feed(speech_like(3))
+    result = take.finish()
+
+    assert result.cleaned == "Put it on the S20 Ultra please now"
+    assert "keeping the words as heard" in capsys.readouterr().err
+
+
 class SwappingCleaner(UppercaseCleaner):
     def clean_chunk(self, chunk, cancelled=None):
         return chunk.replace("S20", "S25").replace("it ", "it, ", 1), 1

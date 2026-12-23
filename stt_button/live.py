@@ -4,6 +4,7 @@ the stop.
 """
 
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -13,8 +14,8 @@ import numpy as np
 from stt_button.asr import (SAMPLE_RATE, TRAILING_MARK, Slicer, context_audio, continue_fragment, continuing,
                             drop_overlap, join_slices, settled_mark)
 from stt_button.cleaner import (casual, join_cleaned, live_chunks, matched_cue, skips_cleaner, strip_hidden,
-                                trim_message_end, unresolved_corrections, untrusted_clean, without_sign_off)
-from stt_button.spoken import keep_spoken_ending, spoken_punctuation
+                                trim_message_end, trusted_or_heard, unresolved_corrections, without_sign_off)
+from stt_button.spoken import spoken_punctuation
 
 
 @dataclass
@@ -48,6 +49,16 @@ def only_tail_fillers(text: str, words) -> bool:
 
 def _ms(since: float) -> int:
     return int((time.monotonic() - since) * 1000)
+
+
+def _clean_or_blank(cleaner, chunk: str, cancelled=None) -> tuple[str, int] | None:
+    """clean_chunk, with a blank clean when it fails: the model server can go away mid-take, and a blank
+    clean keeps the chunk as heard."""
+    try:
+        return cleaner.clean_chunk(chunk, cancelled)
+    except Exception as e:
+        print(f"clean failed, keeping the words as heard: {e!r}", file=sys.stderr)
+        return "", 0
 
 
 class LiveTake:
@@ -122,7 +133,7 @@ class LiveTake:
             started_any = True
             self.idle_cleans += 1
             began = time.monotonic()
-            cleaned = cleaner.clean_chunk(chunk, speech_resumed)
+            cleaned = _clean_or_blank(cleaner, chunk, speech_resumed)
             self.clean_ms += _ms(began)
             if cleaned is None:
                 break
@@ -231,7 +242,7 @@ class LiveTake:
         for chunk in chunks:
             if chunk not in self.cleaned_chunks:
                 started = time.monotonic()
-                self._keep(chunk, cleaner.clean_chunk(chunk)[0])
+                self._keep(chunk, _clean_or_blank(cleaner, chunk)[0])
                 self.clean_ms += _ms(started)
                 self._announce(chunk)
         return chunks
@@ -239,15 +250,11 @@ class LiveTake:
     def _keep(self, chunk: str, cleaned: str) -> None:
         """A clean that swapped a name or number for another, or that untrusted_clean otherwise rejects,
         is replaced by the chunk as heard."""
-        reason = "empty" if not cleaned.strip() else untrusted_clean(chunk, cleaned)
+        self.cleaned_chunks[chunk], reason = trusted_or_heard(chunk, cleaned, self.cfg.get("name_map"))
         if reason == "drift":
             self.drifts += 1
         elif reason:
             self.rejects += 1
-        names = self.cfg.get("name_map")
-        if reason:
-            cleaned = spoken_punctuation(chunk, names)
-        self.cleaned_chunks[chunk] = keep_spoken_ending(chunk, cleaned, names)
 
     def _announce(self, chunk: str) -> None:
         if self.bubble:

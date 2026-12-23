@@ -1,5 +1,6 @@
 package com.ezhou.sttbutton
 
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -137,6 +138,28 @@ class ModelsTest {
         models.prepareCleaner("text")
         assertTrue(ran.await(5, TimeUnit.SECONDS))
         assertEquals(false, reusable)
+        models.close()
+    }
+
+    @Test(timeout = 10_000)
+    fun given_a_cleaner_that_failed_to_load_when_a_take_uses_it_then_the_take_delivers_its_words_as_heard() {
+        val cfg = Fixtures.config
+        val words = List(cfg.skipMaxWords + 5) { "word$it" }.joinToString(" ") + "."
+        val models = Models(
+            { object : ClosableRecognizer {
+                override fun recognize(request: RecognizeRequest) = Recognized(words, null)
+                override fun close() = Unit
+            } },
+            { error("no model") }, { logs += it },
+        )
+        val slicer = Slicer.fromConfig(cfg)
+        val engine = TakeEngine(BufferDocument(), slicer, models.recognizer, models.cleaner(), ChunkPolicy(cfg), cfg)
+        slicer.feed(Fixtures.signal(JSONArray("""[["silence",0.3],["noise",3.0,8000]]""")))
+
+        val result = engine.finish()
+
+        assertTrue(result.cleaned, result.cleaned.startsWith("Word0 word1") || result.cleaned.startsWith("word0 word1"))
+        assertEquals(1, result.rejects)
         models.close()
     }
 

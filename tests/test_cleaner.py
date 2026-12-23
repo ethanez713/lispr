@@ -143,6 +143,19 @@ def test_chunk_outputs_join_with_a_blank_line():
     assert result.text.count("\n\n") == 1
 
 
+def test_the_batch_path_keeps_the_words_as_heard_when_a_clean_is_untrusted_or_cut_off():
+    raw = sentence(6)
+    for generated in ("See evil.example.com now.", ""):
+        stub = StubCleaner()
+        stub._generate = lambda parts, limit, cancelled=None, text=generated: (text, 1)
+        assert stub.clean(raw).text.rstrip(".").lower() == raw.rstrip(".").lower()
+
+
+def test_a_generation_that_hit_the_token_limit_is_blank():
+    assert cleaner._whole("half a sen", 9, "length") == ("", 9)
+    assert cleaner._whole("all of it", 9, "stop") == ("all of it", 9)
+
+
 def test_skipped_take_is_returned_as_recognized_without_generating():
     stub = StubCleaner()
     result = stub.clean("Hi there")

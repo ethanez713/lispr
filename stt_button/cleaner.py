@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from stt_button import config
 from stt_button.asr import continuing
-from stt_button.spoken import spoken_punctuation
+from stt_button.spoken import keep_spoken_ending, spoken_punctuation
 
 # What Qwen3's chat template emits for an assistant turn with enable_thinking=False. Rendering it
 # by hand keeps the prompt independent of how a binding passes template kwargs.
@@ -320,6 +320,12 @@ def untrusted_clean(raw: str, cleaned: str) -> str | None:
     return None
 
 
+def trusted_or_heard(chunk: str, cleaned: str, names: dict | None) -> tuple[str, str | None]:
+    """What to insert for a chunk, and why the clean was rejected for the chunk as heard, or None."""
+    reason = "empty" if not cleaned.strip() else untrusted_clean(chunk, cleaned)
+    return keep_spoken_ending(chunk, spoken_punctuation(chunk, names) if reason else cleaned, names), reason
+
+
 def trim_message_end(text: str) -> str:
     """The message without the punctuation left on its last character. A question mark stays, and so
     does an ellipsis; a final period, comma, semicolon, colon or exclamation mark goes."""
@@ -361,11 +367,16 @@ def _ollama(body: dict, timeout: float = 120) -> dict:
         return json.load(response)
 
 
+def _whole(text: str, tokens: int, end: str | None) -> tuple[str, int]:
+    """Generated text, or none of it when the token limit cut it off: the rest of the chunk would be lost."""
+    return ("" if end == "length" else text), tokens
+
+
 def _ollama_stream(body: dict, cancelled: Callable[[], bool], timeout: float = 120) -> tuple[str, int] | None:
     """Generate while checking cancelled() after each token; closing the connection stops Ollama."""
     request = urllib.request.Request(OLLAMA_URL, json.dumps({**body, "stream": True}).encode(),
                                      {"Content-Type": "application/json"})
-    text, tokens = "", 0
+    text, tokens, end = "", 0, None
     with urllib.request.urlopen(request, timeout=timeout) as response:
         for line in response:
             if cancelled():
@@ -373,7 +384,8 @@ def _ollama_stream(body: dict, cancelled: Callable[[], bool], timeout: float = 1
             part = json.loads(line)
             text += part["response"]
             tokens = part.get("eval_count", tokens + 1)
-    return text, tokens
+            end = part.get("done_reason")
+    return _whole(text, tokens, end)
 
 
 class Cleaner:
@@ -416,7 +428,7 @@ class Cleaner:
 
     def clean_chunk(self, chunk: str, cancelled: Callable[[], bool] | None = None) -> tuple[str, int] | None:
         """The cleaned text of one chunk and the tokens generated, or None when cancelled() turned
-        true while generating."""
+        true while generating. Blank when the token limit cut the generation off."""
         chunk = spoken_punctuation(chunk, self.cfg.get("name_map"))
         if self.backend == "ollama" and _SPECIAL_TOKEN_TEXT.search(chunk):
             # Ollama parses special tokens anywhere in a raw prompt, so such a chunk is not sent.
@@ -439,7 +451,7 @@ class Cleaner:
                              self.cfg["chunk_max_tokens"], final=True, cues=self.cfg["self_correction_cues"])
         for chunk in chunks:
             text, n_out = self.clean_chunk(chunk)
-            outputs.append(text)
+            outputs.append(trusted_or_heard(chunk, text, self.cfg.get("name_map"))[0])
             in_tokens += self.count_tokens(chunk)
             out_tokens += n_out
         text = join_cleaned(chunks, outputs, self.cfg["self_correction_cues"])
@@ -461,7 +473,7 @@ class Cleaner:
             if cancelled is not None:
                 return _ollama_stream(body, cancelled)
             reply = _ollama(body)
-            return reply["response"], reply.get("eval_count", 0)
+            return _whole(reply["response"], reply.get("eval_count", 0), reply.get("done_reason"))
         head, chunk, tail = parts
         tokens = (self._llm.tokenize(head.encode(), add_bos=False, special=True)
                   + self._llm.tokenize(chunk.encode(), add_bos=False, special=False)
@@ -469,15 +481,17 @@ class Cleaner:
         if cancelled is None:
             result = self._llm.create_completion(tokens, max_tokens=max_tokens, temperature=0.0,
                                                  repeat_penalty=1.0, stop=[END_OF_TURN])
-            return result["choices"][0]["text"], result["usage"]["completion_tokens"]
-        text, count = "", 0
+            choice = result["choices"][0]
+            return _whole(choice["text"], result["usage"]["completion_tokens"], choice["finish_reason"])
+        text, count, end = "", 0, None
         for part in self._llm.create_completion(tokens, max_tokens=max_tokens, temperature=0.0,
                                                 repeat_penalty=1.0, stop=[END_OF_TURN], stream=True):
             if cancelled():
                 return None
             text += part["choices"][0]["text"]
+            end = part["choices"][0]["finish_reason"]
             count += 1
-        return text, count
+        return _whole(text, count, end)
 
 
 def clean(raw: str, cleaner: str | None = None) -> Cleaned:
