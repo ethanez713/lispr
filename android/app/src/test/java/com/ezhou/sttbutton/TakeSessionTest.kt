@@ -391,6 +391,29 @@ class TakeSessionTest {
     }
 
     @Test
+    fun given_a_field_take_whose_button_is_hidden_when_writes_are_held_then_the_bubble_stays_hidden() {
+        val s = session()
+        s.on(TakeEvent.Tap(true))
+        s.on(TakeEvent.FieldTake)
+        s.on(TakeEvent.RecorderStarted)
+        s.on(TakeEvent.ButtonShown(false))
+
+        assertFalse(s.on(TakeEvent.WritesHeld(true)).contains(TakeEffect.ShowBubble))
+        assertTrue(s.on(TakeEvent.ButtonShown(true)).contains(TakeEffect.ShowBubble))
+    }
+
+    @Test
+    fun given_a_field_take_whose_field_went_away_when_it_resumes_then_the_bubble_shows_what_it_hears() {
+        val s = session()
+        s.on(TakeEvent.Tap(true))
+        s.on(TakeEvent.FieldTake)
+        s.on(TakeEvent.RecorderStarted)
+        s.on(TakeEvent.FieldGone)
+
+        assertTrue(s.on(TakeEvent.Tap(true)).contains(TakeEffect.ShowBubble))
+    }
+
+    @Test
     fun given_writes_held_on_a_take_that_is_not_in_a_field_when_the_bubble_is_hidden_then_it_stays_hidden() {
         val s = session()
         s.open()

@@ -92,6 +92,7 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
     private val hiddenWatch = HiddenWatch(HIDDEN_GRACE_MS)
     private var hiddenToken = 0
     private var bubbleShown = false
+    private var buttonShown = true
     private var flashing = false
     private var intoField = false
     private var writesHeld = false
@@ -153,7 +154,10 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
             TakeEvent.Silence -> stop(TRIGGER_SILENCE, out)
             TakeEvent.MicFailed -> stop(TRIGGER_MIC, out)
             TakeEvent.PackageChanged -> stop(TRIGGER_PACKAGE, out)
-            TakeEvent.FieldGone -> stop(TRIGGER_FIELD, out)
+            TakeEvent.FieldGone -> {
+                intoField = false
+                stop(TRIGGER_FIELD, out)
+            }
             TakeEvent.FieldSent -> if (isOpen) discard(DiscardReason.SENT, null, out)
             TakeEvent.FieldTake -> {
                 intoField = true
@@ -204,8 +208,8 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
         out += TakeEffect.Schedule((capMs - recordedMs).coerceAtLeast(0), TakeEvent.Cap(resumes))
     }
 
-    /** A field take shows the bubble only while writes are held; the preview then has nowhere else to go. */
-    private fun bubbleWanted(): Boolean = !intoField || writesHeld
+    /** With the button, and for a field take only while writes are held; the preview then has nowhere else to go. */
+    private fun bubbleWanted(): Boolean = buttonShown && (!intoField || writesHeld)
 
     private fun showBubble(out: MutableList<TakeEffect>) {
         if (bubbleShown || !bubbleWanted()) return
@@ -225,10 +229,8 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
 
     private fun onButtonShown(shown: Boolean, out: MutableList<TakeEffect>) {
         hiddenToken++
-        if (!shown && bubbleShown) {
-            bubbleShown = false
-            out += TakeEffect.HideBubble
-        }
+        buttonShown = shown
+        if (!shown) hideBubble(out)
         val recording = take.state == TakeState.OPEN
         when (val wait = hiddenWatch.stopInMs(shown, recording, clock())) {
             null -> if (recording) showBubble(out)
@@ -255,6 +257,7 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
     private fun resume(out: MutableList<TakeEffect>) {
         if (!take.resume()) return
         resumes++
+        buttonShown = true
         out += TakeEffect.CancelCleaner
         out += TakeEffect.ResumeEngine
         out += TakeEffect.StartRecorder
