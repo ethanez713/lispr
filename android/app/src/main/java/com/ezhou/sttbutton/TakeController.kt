@@ -244,7 +244,7 @@ class TakeController(
         val models = warm ?: Models.forFiles(service.filesDir, cfg)
         val bubbleText = BubbleText().apply { onChange = ::scheduleBubble }
         val taken = sessionSnapshot().field()
-        val port = A11yEditorPort({ service.inputMethod?.currentInputConnection }, { sessionSnapshot().field() == taken })
+        val port = A11yEditorPort({ service.inputMethod?.currentInputConnection }, { sessionSnapshot().stillIn(taken) })
         val fieldDoc = FieldDocument(port) { SystemClock.uptimeMillis() }
             .takeIf { Documents.choose(port.read()) == DocumentKind.FIELD && it.sync() }
         val slicer = if (fieldDoc != null) Slicer.fromConfigForField(cfg) else Slicer.fromConfig(cfg)
@@ -391,17 +391,15 @@ class TakeController(
     private fun deliverThroughLadder(current: TakeSession, run: Run, result: LiveResult) {
         val take = run.take
         val field = targetField(run)
-        val otherPackage = field != null && take.pkg != UNKNOWN_PACKAGE && field.packageName?.toString() != take.pkg
-        val fieldText = if (field != null && !otherPackage) inserter.textOf(field) else null
+        val target = field?.let { TargetField(it.packageName?.toString(), it.isPassword, it.inputType) }
+        val takePkg = take.pkg.takeIf { it != UNKNOWN_PACKAGE }
+        val writable = Delivery.of(result.cleaned, target, takePkg) == Delivery.INSERT
+        val fieldText = if (field != null && writable) inserter.textOf(field) else null
         val signedOff = Pipeline.withoutSignOff(result.cleaned)
         val multiLine = field?.let { FieldPolicy.multiLine(it.isMultiLine, it.inputType) }
         val body = shape(signedOff, run, casual = fieldText != null && fieldText.isEmpty(), multiLine)
         run.placement = Placement(field, fieldText, body)
-        dispatch(current, TakeEvent.EngineFinished(when {
-            body.isBlank() -> Delivery.BLANK
-            field == null || fieldText == null -> if (otherPackage) Delivery.OTHER_PACKAGE else Delivery.NO_FIELD
-            else -> Delivery.INSERT
-        }))
+        dispatch(current, TakeEvent.EngineFinished(Delivery.of(body, target, takePkg)))
     }
 
     private fun shape(text: String, run: Run, casual: Boolean, multiLine: Boolean?): String {

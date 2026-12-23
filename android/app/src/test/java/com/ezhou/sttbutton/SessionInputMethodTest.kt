@@ -57,6 +57,15 @@ class SessionInputMethodTest {
         assertFalse(FieldId("app.one", 7).leftBy(session(), restarting = false))
 
     @Test
+    fun given_a_password_field_sharing_the_editors_id_when_input_restarts_on_it_then_the_field_has_been_left() {
+        val password = session(text or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)
+
+        assertTrue(FieldId("app.one", 7).leftBy(password, restarting = true))
+        assertFalse(password.stillIn(FieldId("app.one", 7)))
+        assertTrue(session().stillIn(FieldId("app.one", 7)))
+    }
+
+    @Test
     fun given_another_field_of_the_app_when_input_starts_then_the_field_has_been_left() =
         assertTrue(FieldId("app.one", 7).leftBy(session(fieldId = 8), restarting = false))
 

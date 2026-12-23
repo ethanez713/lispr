@@ -3,11 +3,10 @@ package com.ezhou.sttbutton
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.view.inputmethod.EditorInfo
-import kotlin.jvm.Volatile
 
 /**
- * The editor the keyboard is bound to, recorded from input-session callbacks for the trace.
- * Nothing that shows or hides the button reads it.
+ * The editor the keyboard is bound to, recorded from input-session callbacks: a take writing into its field
+ * uses it to tell whether that field is still the one being edited.
  */
 class SessionInputMethod(service: AccessibilityService) : InputMethod(service) {
     /** Told, on the main thread, of changes to the editor's text and selection and of input starting. */
@@ -19,7 +18,7 @@ class SessionInputMethod(service: AccessibilityService) : InputMethod(service) {
     @Volatile
     var listener: Listener? = null
 
-    // Callbacks run on the main thread; the trace may not. One immutable snapshot, so a reader never sees a package from one editor and a count from another.
+    // One immutable snapshot, so a reader never sees a package from one editor and a count from another.
     @Volatile
     private var current = InputSession.EMPTY
 
@@ -41,8 +40,6 @@ class SessionInputMethod(service: AccessibilityService) : InputMethod(service) {
         oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int, candidatesStart: Int, candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
-        val seen = current
-        current = seen.copy(selections = seen.selections + 1)
         listener?.selectionChanged()
     }
 
@@ -54,16 +51,21 @@ class SessionInputMethod(service: AccessibilityService) : InputMethod(service) {
     }
 }
 
-/** One published view of [SessionInputMethod]: the editor, or none between sessions, and how many times input has started and finished and the selection has changed. */
+/** One published view of [SessionInputMethod]: the editor, or none between sessions, and how many times input has started and finished. */
 data class InputSession(
     val packageName: String?,
     val inputType: Int,
     val starts: Int,
     val finishes: Int,
-    val selections: Int = 0,
     val fieldId: Int = 0,
 ) {
     fun field() = FieldId(packageName, fieldId)
+
+    /** A password, number, phone or date field: nothing is dictated into one. */
+    val excluded: Boolean get() = FieldPolicy.exclusion(password = false, inputType) != null
+
+    /** Whether a take begun in [field] may still read and write here. */
+    fun stillIn(field: FieldId): Boolean = field() == field && !excluded
 
     /**
      * Whether this session and the field placement read are the same editor: the same package,
@@ -82,6 +84,10 @@ data class InputSession(
 
 /** An editor as the input method names it: the app and the app's own id for the field. */
 data class FieldId(val packageName: String?, val id: Int) {
-    /** Whether input starting now, as [restarting] or not, is on another editor than this one. A restart of the same editor is the same field. */
-    fun leftBy(start: InputSession, restarting: Boolean): Boolean = !restarting && start.field() != this
+    /**
+     * Whether input starting now, as [restarting] or not, is on another editor than this one. A restart of the
+     * same editor is the same field, unless its input type rules it out: the fields of a web page or a Compose
+     * screen share one id and move between each other by restarting.
+     */
+    fun leftBy(start: InputSession, restarting: Boolean): Boolean = start.excluded || (!restarting && start.field() != this)
 }

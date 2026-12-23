@@ -3,7 +3,26 @@ package com.ezhou.sttbutton
 import org.json.JSONArray
 
 /** Where the text of a finished take can go, as the controller found the field when the engine finished. */
-enum class Delivery { INSERT, BLANK, NO_FIELD, OTHER_PACKAGE }
+enum class Delivery {
+    INSERT, BLANK, NO_FIELD, OTHER_PACKAGE;
+
+    companion object {
+        /**
+         * Where [body] may go. Focus can have moved since the tap, to another app or to a password field beside the
+         * one the take began in, so the target is judged again here. [takePkg] is null when the tap found no app.
+         */
+        fun of(body: String, target: TargetField?, takePkg: String?): Delivery = when {
+            body.isBlank() -> BLANK
+            target == null -> NO_FIELD
+            takePkg != null && target.pkg != takePkg -> OTHER_PACKAGE
+            FieldPolicy.exclusion(target.password, target.inputType) != null -> NO_FIELD
+            else -> INSERT
+        }
+    }
+}
+
+/** The field with focus at the stop. */
+data class TargetField(val pkg: String?, val password: Boolean, val inputType: Int)
 
 sealed interface TakeEvent {
     data class Tap(val micGranted: Boolean) : TakeEvent
