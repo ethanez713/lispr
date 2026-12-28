@@ -11,20 +11,20 @@ Speech recognition and the cleanup model both run on the device. The app has no
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/dictating.png" alt="Dictating into a note"></td>
-    <td width="50%"><img src="docs/screenshots/on-device.png" alt="A note dictated on the device"></td>
+    <td width="50%"><img src="docs/screenshots/dictating.png" alt="Dictating a sentence, with the take bar above the keyboard"></td>
+    <td width="50%"><img src="docs/screenshots/writing.png" alt="The Writing tab, with a style for each kind of field"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Any text field.</b> The ring beside the microphone is the button, here recording into a note.</td>
-    <td valign="top"><b>On the phone's own hardware.</b> A ten-second take is recognised in under a second and cleaned in about one more on a Galaxy S25 Ultra.</td>
+    <td valign="top"><b>Any text field.</b> The button sits on the keyboard's microphone. While it records, a bar shows the level, the time and Done.</td>
+    <td valign="top"><b>A style for each field.</b> Chat reads casually and email in full sentences, and any app or field can be given its own.</td>
   </tr>
 </table>
 
-<p><img src="docs/screenshots/button-states.png" width="70%" alt="The button resting and recording"></p>
+<p><img src="docs/screenshots/button-states.png" width="70%" alt="The button resting, recording, writing and failed"></p>
 
-**The button**, resting and recording. The text in both notes is what the phone's
-pipeline produced from a spoken sample ("Um, typing on a phone is slow…"), placed in the
-note for the capture.
+**The button** in its four states. The sentence in the first picture is what the phone's
+pipeline produced from a synthesized sample. A ten-second take is recognised in under a
+second and cleaned in about one more on a Galaxy S25 Ultra.
 
 ## What it does
 
