@@ -265,11 +265,12 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
         ui.style(field, Type.ROW)
         field.apply {
             setText(typed)
-            setSelection(typed.length)
             hint = activity.getString(R.string.search_hint)
             setHintTextColor(ui.color(R.color.muted))
             background = null
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_FILTER
+            // Setting the input type puts the cursor back at the start.
+            setSelection(typed.length)
             typeface = Fonts.of(activity, Type.ROW.weight)
             imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setPadding(0, 0, 0, 0)
