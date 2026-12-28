@@ -38,7 +38,6 @@
     <string name="tab_button">Button</string>
     <string name="tab_setup">Setup</string>
 
-    <string name="copied">Copied</string>
     <string name="copy_failed">Not copied</string>
     <string name="undo">Undo</string>
     <string name="close">Close</string>

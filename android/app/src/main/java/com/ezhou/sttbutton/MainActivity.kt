@@ -198,10 +198,10 @@ class MainActivity : Activity() {
         panel.postDelayed({ if (panel.parent === toasts) toasts.removeView(panel) }, hold.toLong())
     }
 
+    /** Android itself says that something was copied, so only a failure needs words. */
     fun copy(text: String) {
         try {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("dictation", text))
-            toast(getString(R.string.copied))
         } catch (e: RuntimeException) {
             Log.w(DictationService.TAG, "could not copy the dictation", e)
             toast(getString(R.string.copy_failed), R.drawable.ic_close)
