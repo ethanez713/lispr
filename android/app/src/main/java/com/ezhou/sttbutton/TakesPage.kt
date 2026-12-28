@@ -374,6 +374,7 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
     private inner class TakeRow : LinearLayout(activity) {
         private val wash = ui.column()
         private val head = ui.line(gap = 6)
+        private val under = ui.line(gap = 6)
         private val body = ui.text("", Type.BODY)
         private val more = ui.link("") { toggle() }.apply {
             setPadding(0, 0, ui.dp(12), 0)
@@ -386,6 +387,7 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
             addView(ui.rule())
             addView(wash)
             wash.addView(head)
+            if (ui.largeText) wash.addView(under.apply { setPadding(0, 0, ui.dp(14), ui.dp(8)) })
             wash.addView(body.apply {
                 layoutParams = ui.params(MATCH, WRAP, end = 14, top = -5)
             })
@@ -407,11 +409,13 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
             head.removeAllViews()
             head.addView(ui.tile(name, next.pkg))
             head.addView(ui.oneLine(ui.text(name, Type.META_BOLD)).apply {
-                maxWidth = ui.dp(if (ui.largeText) 90 else 140)
+                if (ui.largeText) layoutParams = ui.params(0, WRAP, 1f) else maxWidth = ui.dp(140)
             })
-            head.addView(ui.oneLine(ui.muted(whenTaken)).apply { layoutParams = ui.params(0, WRAP, 1f) })
+            under.removeAllViews()
+            val facts = if (ui.largeText) under else head
+            facts.addView(ui.oneLine(ui.muted(whenTaken)).apply { layoutParams = ui.params(0, WRAP, 1f) })
             val (words, color) = ending(next)
-            if (words != null) head.addView(ui.oneLine(ui.text(words, if (next.outcome == TakeOutcome.INSERTED) Type.META else Type.META_BOLD, ui.color(color))))
+            if (words != null) facts.addView(ui.oneLine(ui.text(words, if (next.outcome == TakeOutcome.INSERTED) Type.META else Type.META_BOLD, ui.color(color))))
             head.addView(ui.iconButton(R.drawable.ic_copy, 15, activity.getString(R.string.take_copy_said)) { activity.copy(next.text) })
 
             body.text = next.text
