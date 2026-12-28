@@ -285,13 +285,17 @@ class Ui(val context: Context) {
             off = GradientDrawable().apply { setColor(color(R.color.track)); cornerRadius = dp(11f); setSize(dp(38), dp(22)) },
         )
         thumbDrawable = states(
-            on = InsetDrawable(oval(Color.WHITE, 16), dp(3)),
-            off = InsetDrawable(oval(color(R.color.switch_knob_off), 16), dp(3)),
+            on = knob(Color.WHITE),
+            off = knob(color(R.color.switch_knob_off)),
         )
+        thumbTextPadding = 0
         thumbTintList = null
         trackTintList = null
         setOnCheckedChangeListener { _, checked -> onChange(checked) }
     } as Switch
+
+    /** A layer inset, because Switch reads an InsetDrawable's inset as a shadow and lets it hang out of the track. */
+    private fun knob(color: Int) = LayerDrawable(arrayOf(oval(color, 16))).apply { setLayerInset(0, dp(3), dp(3), dp(3), dp(3)) }
 
     private fun states(on: Drawable, off: Drawable) = StateListDrawable().apply {
         addState(intArrayOf(android.R.attr.state_checked), on)
