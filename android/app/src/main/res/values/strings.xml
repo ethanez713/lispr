@@ -28,6 +28,10 @@
     <string name="zone_reset">Reset</string>
     <string name="zone_hide">Hide</string>
     <string name="recording_channel">Dictation in progress</string>
+    <string name="copied_channel">Copied, not inserted</string>
+    <!-- The app the text was meant for, then copied_notice_paste -->
+    <string name="copied_notice_for">For %1$s. %2$s</string>
+    <string name="copied_notice_paste">Paste it where you want it</string>
 
     <string name="tab_takes">Takes</string>
     <string name="tab_writing">Writing</string>
@@ -182,8 +186,9 @@
     <string name="microphone_detail">while recording only</string>
     <string name="allowed">Allowed</string>
     <string name="not_allowed">Not allowed</string>
-    <string name="notification_title">Notification</string>
-    <string name="notification_detail">time recorded, optional</string>
+    <string name="notification_title">Notifications</string>
+    <string name="notification_detail">copied text, time recorded</string>
+    <string name="notification_off_detail">Not allowed, copied text goes unannounced</string>
     <string name="restricted_title">Greyed-out toggle</string>
     <string name="restricted_detail">Settings, Apps, Lispr, ⋮, Allow restricted settings</string>
     <string name="section_models">Models, all on this phone</string>

@@ -27,6 +27,7 @@ data class RecentTake(
     val audioMs: Long? = null,
     val styling: String? = null,
     val outcome: TakeOutcome = TakeOutcome.INSERTED,
+    val id: String? = null,
 ) {
     val words: Int by lazy { Pipeline.wordCount(text) }
     val missedItsField: Boolean get() = outcome == TakeOutcome.COPIED || outcome == TakeOutcome.LOST
@@ -66,7 +67,7 @@ object RecentTakes {
         }
         return RecentTake(
             at, string(obj, "pkg") ?: return null, text, (obj.opt("audio_ms") as? Number)?.toLong(),
-            (obj.opt("style") as? JSONObject)?.let { string(it, "styling") }, outcome,
+            (obj.opt("style") as? JSONObject)?.let { string(it, "styling") }, outcome, string(obj, "id"),
         )
     }
 

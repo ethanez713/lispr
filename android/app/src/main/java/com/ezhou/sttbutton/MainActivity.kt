@@ -96,6 +96,10 @@ class MainActivity : Activity() {
     }
 
     private fun follow(intent: Intent) {
+        intent.getStringExtra(EXTRA_TAKE)?.let {
+            intent.removeExtra(EXTRA_TAKE)
+            (pages.getValue(Tab.TAKES) as TakesPage).reveal(it)
+        }
         show(Tab.entries.getOrElse(intent.getIntExtra(EXTRA_TAB, tab.ordinal)) { Tab.TAKES })
         if (intent.getBooleanExtra(EXTRA_ALLOW_MICROPHONE, false)) {
             intent.removeExtra(EXTRA_ALLOW_MICROPHONE)
@@ -235,11 +239,14 @@ class MainActivity : Activity() {
     companion object {
         private const val STATE_TAB = "tab"
         private const val EXTRA_TAB = "tab"
+        private const val EXTRA_TAKE = "take"
         private const val EXTRA_ALLOW_MICROPHONE = "allow_microphone"
 
-        fun intent(context: Context, tab: Tab, allowMicrophone: Boolean = false): Intent = Intent(context, MainActivity::class.java)
+        /** [take] is the id of one to bring into view on Takes. */
+        fun intent(context: Context, tab: Tab, allowMicrophone: Boolean = false, take: String? = null): Intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra(EXTRA_TAB, tab.ordinal)
             .putExtra(EXTRA_ALLOW_MICROPHONE, allowMicrophone)
+            .putExtra(EXTRA_TAKE, take)
     }
 }

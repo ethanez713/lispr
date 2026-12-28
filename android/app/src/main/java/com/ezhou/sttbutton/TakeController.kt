@@ -452,7 +452,12 @@ class TakeController(
         val body = Pipeline.continuing(placement.body, fieldText, caretBefore)
         val written = Pipeline.takeOpener(fieldText, caretBefore) + body
         val outcome = inserter.insert(field, written)
-        if (outcome.copied) notice = BarState.Ended(BarNotice.COPIED_UNCONFIRMED)
+        if (outcome.copied) {
+            notice = BarState.Ended(BarNotice.COPIED_UNCONFIRMED)
+            tellCopied(take, confirmedMissing = false)
+        } else {
+            CopiedNotice.clear(service)
+        }
         run.sampler.stop()
         val caretAfter = inserter.readCaret(field)
         stampTextTiming(current, run, writingNow = true)
@@ -466,6 +471,7 @@ class TakeController(
         run.sampler.stop()
         stampTextTiming(current, run, writingNow = false)
         log.written(current, run, trigger, placement.body)
+        CopiedNotice.clear(service)
         val field = placement.field ?: return
         val caret = run.fieldDoc?.read()
         track(take, field, placement.body, caret?.selectionEnd, run.writtenSpan, caret?.text)
@@ -485,9 +491,13 @@ class TakeController(
             false
         }
         notice = BarState.Ended(BarNotice.unplaced(reason, copied))
+        if (copied) tellCopied(run.take, confirmedMissing = true)
         stampTextTiming(current, run, writingNow = false)
         log.unplaced(current, run, reason, trigger, clip, copied)
     }
+
+    private fun tellCopied(take: Take, confirmedMissing: Boolean) =
+        CopiedNotice.post(service, take.id, take.pkg.takeIf { it != UNKNOWN_PACKAGE }, confirmedMissing)
 
     private fun logDiscard(current: TakeSession, run: TakeRun, reason: DiscardReason, trigger: String?) {
         run.engine.dropProvisional()

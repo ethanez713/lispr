@@ -32,11 +32,11 @@ class SetupRows(private val activity: MainActivity) {
         else ui.row(title, activity.getString(R.string.not_allowed), ui.button(activity.getString(R.string.allow), primary = true, onClick = activity::allowMicrophone))
     }
 
-    /** Optional, so it asks without the weight of the two that dictation needs. */
+    /** Dictation works without it, so it is not on the to-do list; copied text then goes unannounced once the bar closes. */
     fun notification(allowed: Boolean): View {
         val title = activity.getString(R.string.notification_title)
         return if (allowed) granted(title, R.string.notification_detail, R.string.on, activity::openAppSettings)
-        else ui.row(title, activity.getString(R.string.notification_detail), ui.button(activity.getString(R.string.turn_on), onClick = activity::allowNotifications))
+        else ui.row(title, activity.getString(R.string.notification_off_detail), ui.button(activity.getString(R.string.allow), onClick = activity::allowNotifications))
     }
 
     private fun granted(title: String, detail: Int, state: Int, onClick: () -> Unit) =

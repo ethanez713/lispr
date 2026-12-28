@@ -20,7 +20,7 @@ class RecentTakesTest {
             """{"event":"insert","ts":"2026-10-05T12:04:00Z","pkg":null,"cleaned":"no package"}""",
             """{"event":"clipboard","ts":"2026-10-05T12:05:00Z","pkg":"app.one","raw":"heard clip"}""",
             """{"event":"insert","ts":"2026-10-05T12:06:00Z","pkg":"app.one","cleaned":"Hello","raw":"hello"}""",
-            """{"event":"clipboard","ts":"2026-10-05T12:07:00Z","pkg":"app.two","text":"Copied","raw":"copied"}""",
+            """{"event":"clipboard","id":"c","ts":"2026-10-05T12:07:00Z","pkg":"app.two","text":"Copied","raw":"copied"}""",
             "[1, 2, 3]",
         )
 
@@ -29,6 +29,7 @@ class RecentTakesTest {
         assertEquals(listOf("Copied", "Hello"), takes.map { it.text })
         assertEquals(listOf("app.two", "app.one"), takes.map { it.pkg })
         assertEquals(Instant.parse("2026-10-05T12:07:00Z"), takes[0].at)
+        assertEquals(listOf("c", null), takes.map { it.id })
         assertTrue(takes.none { it.text == "heard it" || it.text == "hello" || it.text == "nope" })
     }
 

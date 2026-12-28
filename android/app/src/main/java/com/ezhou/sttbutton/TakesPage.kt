@@ -66,6 +66,9 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
     private val closeSearch = OnBackInvokedCallback { search(null) }
     private var chipsAt = 0
 
+    /** A take to scroll to as soon as the log read so far holds it. */
+    private var wanted: String? = null
+
     override fun refresh() {
         snapshot = activity.history.latest
         build()
@@ -77,6 +80,13 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
                 if (grew || unreadable) build()
             }
         }
+    }
+
+    /** Brings one take into view, whatever the list was narrowed to. */
+    fun reveal(id: String) {
+        if (query != null) search(null)
+        filter = TakeFilter.All
+        wanted = id
     }
 
     override fun leave() {
@@ -144,6 +154,9 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
             it.text = activity.getString(R.string.search_count, number.format(shown.size), number.format(takes.size))
         }
         rows.show(shown)
+        val at = wanted?.let(rows::positionOf) ?: return
+        wanted = null
+        list.setSelection(at)
     }
 
     private fun status(readiness: Readiness): View {
@@ -319,6 +332,8 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
             }
             notifyDataSetChanged()
         }
+
+        fun positionOf(id: String): Int? = items.indexOfFirst { it is RecentTake && it.id == id }.takeIf { it >= 0 }
 
         override fun getCount() = items.size
         override fun getItem(position: Int) = items[position]
