@@ -484,6 +484,24 @@ class TakeEngineTest {
     }
 
     @Test
+    fun given_a_cleanup_skipped_after_the_stop_when_finished_then_its_words_are_kept_as_heard() {
+        lateinit var rig: Rig
+        val offered = mutableListOf<Boolean>()
+        val cleaner = MarkingCleaner { _ ->
+            offered += rig.engine.cleaningForStop
+            rig.cleaner.cancel()
+        }
+        rig = Rig(cfg, ScriptedRecognizer(labelled("a", 1)), cleaner, pauseOpen = false)
+        rig.feedInPieces(audio(2.0, 0.0))
+
+        val result = rig.finish()
+
+        assertEquals(listOf(true), offered)
+        assertEquals(labelled("a", 1), result.cleaned)
+        assertEquals(listOf("fallback"), rig.records.filter { it.kind == "clean" }.map { it.outcome })
+    }
+
+    @Test
     fun given_everything_cleaned_when_idle_again_then_the_cleaner_is_not_called() {
         val cleaner = MarkingCleaner()
         val rig = pausedRig(cleaner, labelled("a", 3), "")
