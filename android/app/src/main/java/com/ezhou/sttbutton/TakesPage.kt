@@ -99,6 +99,7 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
             activity.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(closeSearch)
         }
         build()
+        list.setSelection(0)
     }
 
     private fun build() {
@@ -265,6 +266,7 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
                 override fun afterTextChanged(s: Editable) {
                     query = s.toString()
                     showRows()
+                    list.setSelection(0)
                 }
             })
         }
