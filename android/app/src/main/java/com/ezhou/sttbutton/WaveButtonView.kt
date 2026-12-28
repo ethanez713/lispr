@@ -3,12 +3,12 @@ package com.ezhou.sttbutton
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
+import kotlin.math.sqrt
 
 /** The round button in each of its modes, over the keyboard and in the app's previews. */
 @SuppressLint("ViewConstructor")
@@ -50,7 +50,7 @@ class WaveButtonView(
             }
         }
 
-    /** Whether Gboard's microphone is under it. While the disc is clear enough to see it, it is the resting glyph. */
+    /** Whether Gboard's microphone is under it, which then has to be covered. */
     var overMicrophone = false
         set(value) {
             if (field != value) {
@@ -98,10 +98,15 @@ class WaveButtonView(
 
     override fun onDraw(canvas: Canvas) {
         if (width == 0 || height == 0) return
-        val look = style.look(mode, dark = resources.configuration.isNightModeActive, pressed = held)
+        val dark = resources.configuration.isNightModeActive
+        val look = style.look(mode, dark, pressed = held)
         val diameter = minOf(width, height).toFloat()
         val ringWidth = (if (mode == ButtonMode.CLEANING) 2.5f else 1.5f) * density
         val radius = (diameter - ringWidth) / 2f
+        if (overMicrophone) {
+            fill.color = style.cover(dark)
+            canvas.drawCircle(width / 2f, height / 2f, radius, fill)
+        }
         fill.color = look.fill
         canvas.drawCircle(width / 2f, height / 2f, radius, fill)
         stroke.strokeWidth = ringWidth
@@ -109,24 +114,28 @@ class WaveButtonView(
         canvas.drawCircle(width / 2f, height / 2f, radius, stroke)
         stroke.color = look.mark
         when (mode) {
-            ButtonMode.IDLE -> if (!overMicrophone || Color.alpha(look.fill) > 0x80) drawWave(canvas, diameter)
+            ButtonMode.IDLE -> drawWave(canvas, diameter)
             ButtonMode.RECORDING -> drawBands(canvas, diameter)
-            ButtonMode.CLEANING -> drawArc(canvas, radius)
+            ButtonMode.CLEANING -> {
+                drawArc(canvas, radius)
+                drawWave(canvas, diameter)
+            }
             ButtonMode.FAILED -> drawCross(canvas, diameter)
         }
     }
 
     private fun drawWave(canvas: Canvas, diameter: Float) {
-        val unit = diameter / 2f / GLYPH
-        stroke.strokeWidth = 2.4f * unit
+        val unit = diameter * MARK / (WAVE.last().first - WAVE.first().first + WAVE_STROKE)
+        stroke.strokeWidth = WAVE_STROKE * unit
         val left = width / 2f - GLYPH / 2 * unit
         val top = height / 2f - GLYPH / 2 * unit
         for ((x, from, to) in WAVE) canvas.drawLine(left + x * unit, top + from * unit, left + x * unit, top + to * unit, stroke)
     }
 
     private fun drawCross(canvas: Canvas, diameter: Float) {
-        val reach = diameter * 0.13f
-        stroke.strokeWidth = diameter * 0.056f
+        val stroked = diameter * 0.07f
+        val reach = (diameter * MARK - stroked) / 2f / sqrt(2f)
+        stroke.strokeWidth = stroked
         val x = width / 2f
         val y = height / 2f
         canvas.drawLine(x - reach, y - reach, x + reach, y + reach, stroke)
@@ -194,6 +203,9 @@ class WaveButtonView(
         const val LEVEL_FRAME_MS = 66L
         const val SPIN_FRAME_MS = 33L
         const val TURN_DEGREES_PER_S = 360.0
+
+        /** How much of the circle a still mark spans, corner to corner. */
+        const val MARK = 0.6f
         const val BARS = 7
         const val BAR_WIDTH = 0.07f
         const val BAR_GAP = 0.045f
@@ -201,6 +213,7 @@ class WaveButtonView(
 
         /** The resting glyph's six lines, as x, top and bottom in a box of this side. */
         const val GLYPH = 24f
+        const val WAVE_STROKE = 2.4f
         val WAVE = listOf(
             Triple(2f, 10f, 13f), Triple(6f, 6f, 17f), Triple(10f, 3f, 21f), Triple(14f, 8f, 15f), Triple(18f, 5f, 18f), Triple(22f, 10f, 13f),
         )

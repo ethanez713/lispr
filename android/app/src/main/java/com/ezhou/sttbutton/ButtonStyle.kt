@@ -59,6 +59,9 @@ data class ButtonStyle(
         }
     }
 
+    /** What hides Gboard's own microphone under the button, so that only one mark shows. */
+    fun cover(dark: Boolean): Int = Tint.alpha(if (dark) DISC_DARK else DISC_LIGHT, 1.0)
+
     private fun markOn(rgb: Int, fillAlpha: Double, dark: Boolean) = if (fillAlpha < 0.5) Tint.text(rgb, dark) else Tint.on(rgb)
 
     fun save(prefs: SharedPreferences) {
