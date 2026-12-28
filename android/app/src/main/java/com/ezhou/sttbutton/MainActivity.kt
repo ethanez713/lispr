@@ -160,7 +160,6 @@ class MainActivity : Activity() {
         minimumHeight = ui.dp(44)
         setPadding(ui.dp(14), 0, ui.dp(12), 0)
         addView(ui.oneLine(ui.text(title, Type.TITLE)).apply {
-            letterSpacing = -0.02f
             isAccessibilityHeading = true
             layoutParams = ui.params(0, WRAP, 1f)
         })

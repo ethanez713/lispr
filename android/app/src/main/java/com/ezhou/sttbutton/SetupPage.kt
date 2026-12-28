@@ -127,7 +127,7 @@ class SetupPage(private val activity: MainActivity) : Page {
             into.addView(ui.line().apply {
                 minimumHeight = ui.dp(46)
                 setPadding(ui.dp(12), 0, ui.dp(4), 0)
-                addView(ui.text(activity.getString(R.string.licences), Type.HEAD).apply { isAccessibilityHeading = true }, ui.params(0, WRAP, 1f))
+                addView(ui.text(activity.getString(R.string.licences), Type.HEADING).apply { isAccessibilityHeading = true }, ui.params(0, WRAP, 1f))
                 addView(ui.iconButton(R.drawable.ic_close, 18, activity.getString(R.string.close)) { sheet.dismiss() })
             })
             for ((name, terms) in LICENCES) into.addView(ui.row(activity.getString(name), activity.getString(terms)))
@@ -144,6 +144,7 @@ class SetupPage(private val activity: MainActivity) : Page {
             R.string.licence_sherpa_title to R.string.licence_sherpa,
             R.string.licence_onnx_title to R.string.licence_mit,
             R.string.licence_manrope_title to R.string.licence_manrope,
+            R.string.licence_piazzolla_title to R.string.licence_piazzolla,
             R.string.licence_lucide_title to R.string.licence_lucide,
         )
     }

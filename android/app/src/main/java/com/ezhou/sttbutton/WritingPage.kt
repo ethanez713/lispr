@@ -174,7 +174,7 @@ class WritingPage(private val activity: MainActivity, state: Bundle) : Page {
         detail.addView(ui.line().apply {
             minimumHeight = ui.dp(34)
             setPadding(ui.dp(12), 0, ui.dp(4), 0)
-            addView(ui.text(StylingNames.category(activity, entry), Type.HEAD).apply { isAccessibilityHeading = true }, ui.params(0, WRAP, 1f))
+            addView(ui.text(StylingNames.category(activity, entry), Type.HEADING).apply { isAccessibilityHeading = true }, ui.params(0, WRAP, 1f))
             addView(ui.link(activity.getString(R.string.reset)) { reset(entry) }.apply {
                 contentDescription = "${activity.getString(R.string.reset)} ${StylingNames.category(activity, entry)}"
             })
@@ -242,7 +242,7 @@ class WritingPage(private val activity: MainActivity, state: Bundle) : Page {
         apps.addView(ui.line(gap = 8).apply {
             minimumHeight = ui.dp(28)
             setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(4))
-            addView(ui.text(activity.getString(R.string.apps), Type.HEAD).apply { isAccessibilityHeading = true }, ui.params(0, WRAP, 1f))
+            addView(ui.text(activity.getString(R.string.apps), Type.HEADING).apply { isAccessibilityHeading = true }, ui.params(0, WRAP, 1f))
             addView(ui.muted(activity.getString(R.string.apps_count, latest.size, rows.count(chosen))))
         })
         for (row in used.sortedByDescending { latest[it.pkg] ?: -1 }) apps.addView(appRow(row))
@@ -329,7 +329,7 @@ class WritingPage(private val activity: MainActivity, state: Bundle) : Page {
             setPadding(ui.dp(12), ui.dp(4), ui.dp(4), ui.dp(4))
             addView(ui.tile(name, row.pkg))
             addView(ui.column().apply {
-                addView(ui.text(name, Type.HEAD).apply { isAccessibilityHeading = true })
+                addView(ui.text(name, Type.HEADING).apply { isAccessibilityHeading = true })
                 if (name != row.pkg) addView(ui.muted(row.pkg))
             }, ui.params(0, WRAP, 1f))
             addView(ui.muted(fieldCount(row)))
@@ -370,7 +370,7 @@ class WritingPage(private val activity: MainActivity, state: Bundle) : Page {
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
             addView(ui.iconButton(R.drawable.ic_back, 18, activity.getString(R.string.back)) { showField(null) })
             addView(ui.column().apply {
-                addView(ui.text(viewId, Type.HEAD).apply { isAccessibilityHeading = true })
+                addView(ui.text(viewId, Type.HEADING).apply { isAccessibilityHeading = true })
                 addView(ui.muted("${activity.names.of(row.pkg)}\n${describe(field)}"))
             }, ui.params(0, WRAP, 1f))
             addView(closeButton())

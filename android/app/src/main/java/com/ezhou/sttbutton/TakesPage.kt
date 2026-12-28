@@ -350,7 +350,7 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
     }
 
     private inner class DayRow : LinearLayout(activity) {
-        private val name = ui.muted("", Type.META_BOLD)
+        private val name = ui.muted("", Type.SECTION)
 
         init {
             setPadding(ui.dp(14), 0, ui.dp(14), ui.dp(4))

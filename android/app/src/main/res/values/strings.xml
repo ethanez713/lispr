@@ -221,6 +221,8 @@
     <string name="licence_mit">MIT.</string>
     <string name="licence_manrope_title">Manrope</string>
     <string name="licence_manrope">Copyright 2018 The Manrope Project Authors. SIL Open Font License 1.1.</string>
+    <string name="licence_piazzolla_title">Piazzolla</string>
+    <string name="licence_piazzolla">Copyright 2018 The Piazzolla Project Authors. SIL Open Font License 1.1.</string>
     <string name="licence_lucide_title">Lucide icons</string>
     <string name="licence_lucide">Copyright Lucide Contributors. ISC License.</string>
 </resources>

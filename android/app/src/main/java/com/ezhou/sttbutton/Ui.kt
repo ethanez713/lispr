@@ -27,8 +27,10 @@ import android.widget.TextView
 import kotlin.math.ceil
 
 /** The type scale: size and line height in sp, and weight. */
-enum class Type(val sp: Float, val lineSp: Float, val weight: Int) {
-    TITLE(20f, 24f, 800),
+enum class Type(val sp: Float, val lineSp: Float, val weight: Int, val heading: Boolean = false) {
+    TITLE(22f, 26f, 600, heading = true),
+    HEADING(16f, 20f, 600, heading = true),
+    SECTION(14f, 18f, 600, heading = true),
     HEAD(14f, 18f, 800),
     ROW(14f, 18f, 600),
     BODY(14f, 20f, 400),
@@ -81,7 +83,7 @@ class Ui(val context: Context) {
     fun style(view: TextView, type: Type, color: Int = color(R.color.ink)) = view.apply {
         setTextSize(TypedValue.COMPLEX_UNIT_SP, type.sp)
         setLineHeight(sp(type.lineSp).toInt())
-        typeface = Fonts.of(context, type.weight)
+        typeface = Fonts.of(context, type)
         fontFeatureSettings = "tnum"
         includeFontPadding = false
         setTextColor(color)
@@ -173,7 +175,7 @@ class Ui(val context: Context) {
         defaultFocusHighlightEnabled = false
     }
 
-    fun section(label: String) = text(label, Type.META_BOLD, color(R.color.muted)).apply {
+    fun section(label: String) = text(label, Type.SECTION, color(R.color.muted)).apply {
         setPadding(dp(16), dp(10), dp(16), dp(4))
         isAccessibilityHeading = true
     }

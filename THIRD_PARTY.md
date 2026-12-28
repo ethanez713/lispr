@@ -12,6 +12,8 @@ The MIT license in `LICENSE` covers this project's own code. The code and weight
 
 **Manrope.** `android/app/src/main/res/font/manrope.ttf`, the variable font from Google Fonts, SIL Open Font License 1.1, Copyright 2018 The Manrope Project Authors. The license text is `licenses/manrope-OFL.txt`.
 
+**Piazzolla.** `android/app/src/main/res/font/piazzolla.ttf`, the variable font from Google Fonts, SIL Open Font License 1.1, Copyright 2018 The Piazzolla Project Authors. The license text is `licenses/piazzolla-OFL.txt`.
+
 **Lucide icons.** The outlines in `android/app/src/main/res/drawable/ic_*.xml`, except the launcher icon, are drawn from [Lucide](https://github.com/lucide-icons/lucide), ISC, with some from Feather, MIT. The license text is `licenses/lucide-LICENSE.txt`.
 
 ## Models
