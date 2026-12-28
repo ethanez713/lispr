@@ -3,6 +3,7 @@ package com.ezhou.sttbutton
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
+import android.text.StaticLayout
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
@@ -422,7 +423,7 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
             val cut = next.at !in opened
             body.maxLines = if (cut) CUT_LINES else Int.MAX_VALUE
             body.ellipsize = if (cut) android.text.TextUtils.TruncateAt.END else null
-            val long = next.words > LONG_WORDS
+            val long = next.words > LONG_WORDS && linesOf(next.text) > CUT_LINES
             more.visibility = if (long) View.VISIBLE else View.GONE
             if (!long) body.maxLines = Int.MAX_VALUE
             more.text = if (cut) activity.resources.getQuantityString(R.plurals.take_show_all, next.words, next.words) else activity.getString(R.string.take_show_less)
@@ -431,6 +432,14 @@ class TakesPage(private val activity: MainActivity, state: Bundle) : Page {
             wash.background = null
             if (next.missedItsField) wash.setBackgroundColor(ui.color(R.color.red_wash))
             ui.tappable(wash) { activity.copy(next.text) }
+        }
+
+        /** Before the list has a width every text counts as too long, and the next layout binds the row again. */
+        private fun linesOf(text: String): Int {
+            val width = list.width - ui.dp(28)
+            if (width <= 0) return Int.MAX_VALUE
+            return StaticLayout.Builder.obtain(text, 0, text.length, body.paint, width)
+                .setBreakStrategy(body.breakStrategy).setHyphenationFrequency(body.hyphenationFrequency).build().lineCount
         }
 
         private fun ending(take: RecentTake): Pair<String?, Int> = when (take.outcome) {
