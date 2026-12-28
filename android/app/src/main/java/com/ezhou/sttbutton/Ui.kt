@@ -244,7 +244,7 @@ class Ui(val context: Context) {
         addView(column().apply {
             layoutParams = params(0, WRAP, 1f)
             addView(text(title, Type.LABEL))
-            if (detail != null) addView(oneLine(muted(detail)))
+            if (detail != null) addView(muted(detail).apply { if (!largeText) oneLine(this) })
         })
         if (end != null) addView(muted(end))
         tappable(this, onPick)
