@@ -197,9 +197,12 @@ class TakeController(
         bar.avoid(inTheWay())
         bar.show(
             if (current.take.state == TakeState.OPEN) BarState.Recording
-            else BarState.Writing(microphoneLost = current.stopTrigger == TakeSession.TRIGGER_MIC, canSkip = run.engine.cleaningForStop),
+            else BarState.Writing(microphoneLost = current.stopTrigger == TakeSession.TRIGGER_MIC, canSkip = run.engine.cleaningForStop && writingLong(run)),
         )
     }
+
+    /** Most cleanups are over before a button for skipping them could be read. */
+    private fun writingLong(run: TakeRun) = SystemClock.elapsedRealtime() - run.stoppedAtMs >= OFFER_SKIP_MS
 
     private fun closeBar(current: TakeSession, event: TakeEvent) {
         if (event is TakeEvent.Tap && !event.micGranted) notice = BarState.Ended(BarNotice.MICROPHONE_BLOCKED)
@@ -619,6 +622,7 @@ class TakeController(
         private const val UNKNOWN_PACKAGE = "unknown"
         private const val BUBBLE_MS = 100L
         private const val IN_THE_WAY_MS = 400L
+        private const val OFFER_SKIP_MS = 1_000L
         private const val WARM_MS = 30_000L
     }
 }
