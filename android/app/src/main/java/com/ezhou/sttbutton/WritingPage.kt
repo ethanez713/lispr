@@ -89,7 +89,6 @@ class WritingPage(private val activity: MainActivity, state: Bundle) : Page {
     private class Columns(val where: Int, val styling: Int, val shape: Int)
 
     private fun columns(): Columns? {
-        fun widest(type: Type, vararg names: Int) = names.maxOf { ui.widthOf(activity.getString(it), type) }
         val columns = Columns(
             widest(Type.LABEL, *Category.entries.map(StylingNames::category).toIntArray()),
             widest(Type.LABEL_PLAIN, *StylingNames.STYLING_LABELS.toIntArray()),
@@ -260,6 +259,8 @@ class WritingPage(private val activity: MainActivity, state: Bundle) : Page {
         if (builtInShown) for (row in unused.sortedBy { activity.names.of(it.pkg).lowercase() }) apps.addView(appRow(row))
     }
 
+    private fun widest(type: Type, vararg names: Int) = names.maxOf { ui.widthOf(activity.getString(it), type) }
+
     private fun appRow(row: AppRow) = ui.line(gap = 8).apply {
         val name = activity.names.of(row.pkg)
         val reason = StylingNames.source(activity, row.source)
@@ -281,7 +282,7 @@ class WritingPage(private val activity: MainActivity, state: Bundle) : Page {
             addView(title, ui.params(0, WRAP, 1f))
             addView(ui.muted(fieldCount(row)))
             addView(ui.muted(reason).apply { gravity = Gravity.END }, ui.params(ui.dp(REASON), WRAP))
-            addView(style, ui.params(ui.dp(48), WRAP))
+            addView(style, ui.params(widest(Type.LABEL, *Category.entries.map(StylingNames::category).toIntArray()), WRAP))
         }
         addView(ui.chevron(14))
         ui.tappable(this) { openSheet(row.pkg) }
