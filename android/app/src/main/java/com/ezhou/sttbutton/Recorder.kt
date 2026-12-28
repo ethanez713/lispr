@@ -9,6 +9,14 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/** Where a take's audio comes from. */
+interface Capture {
+    fun start()
+
+    /** Stops capture and returns once every sample read so far has reached the sink. */
+    fun stop()
+}
+
 /**
  * 16 kHz mono PCM16 from the microphone, appended to [file] and handed to [sink] in 100 ms pieces.
  * [onFailure] is called on the recorder thread when capture cannot go on.
@@ -17,13 +25,13 @@ class Recorder(
     private val file: File,
     private val onFailure: (Throwable) -> Unit,
     private val sink: (ShortArray, Int) -> Unit,
-) {
+) : Capture {
     private var record: AudioRecord? = null
     private var thread: Thread? = null
     @Volatile private var running = false
 
     @SuppressLint("MissingPermission")
-    fun start() {
+    override fun start() {
         val minimum = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val audio = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
@@ -67,8 +75,7 @@ class Recorder(
         }
     }
 
-    /** Stops capture and returns once every sample read so far has reached the sink. */
-    fun stop() {
+    override fun stop() {
         running = false
         val audio = record ?: return
         record = null

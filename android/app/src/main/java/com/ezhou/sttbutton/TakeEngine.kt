@@ -320,6 +320,9 @@ class TakeEngine(
         document.read()!!.text
     }
 
+    /** The stop is waiting on a clean that [Cleaner.cancel] would end, leaving the words it was given as heard. */
+    val cleaningForStop: Boolean get() = stopping && running?.plan?.let { !it.abandonable && !it.speculative } == true
+
     val raw: String get() = Pipeline.joinSlices(texts)
 
     /** Seconds since the last window at or above `stop_silence_dbfs`, or since the take opened or last resumed when there has been none. */

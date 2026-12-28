@@ -13,7 +13,6 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
-import android.widget.Toast
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
@@ -32,6 +31,7 @@ class TakeController(
     private val service: DictationService,
     private val overlay: Overlay,
     private val bubble: BubbleOverlay,
+    private val bar: BarOverlay,
 ) {
     private val tag = DictationService.TAG
     private val handler = Handler(Looper.getMainLooper())
@@ -62,6 +62,9 @@ class TakeController(
     private var eventsSeen = 0L
     private var parked: Models? = null
     private var shutDown = false
+
+    /** What the bar says once the take has ended, or null when it simply closes. */
+    private var notice: BarState.Ended? = null
     private val releaseParked = Runnable { releaseParkedNow() }
 
     private val open: TakeSession? get() = session?.takeIf { !it.ended }
@@ -82,8 +85,27 @@ class TakeController(
             SystemClock.uptimeMillis()
         }
         session = fresh
+        notice = null
         fieldAtTap = field
         dispatch(fresh, TakeEvent.Tap(micGranted()))
+    }
+
+    fun onBarAction(action: BarAction) {
+        when (action) {
+            BarAction.STOP -> open?.takeIf { it.take.state == TakeState.OPEN }?.let { dispatch(it, TakeEvent.Tap(micGranted())) }
+            BarAction.SKIP_CLEANUP -> open?.let { dispatch(it, TakeEvent.SkipCleanup) }
+            BarAction.RETRY -> {
+                // The button ignores taps while it flashes a failure; asking for another take ends the flash.
+                if (session?.ended == true) session = null
+                onTap()
+            }
+            BarAction.OPEN_TAKES -> openApp(Tab.TAKES)
+            BarAction.ALLOW_MICROPHONE -> openApp(Tab.SETUP, allowMicrophone = true)
+        }
+    }
+
+    private fun openApp(tab: Tab, allowMicrophone: Boolean = false) {
+        service.startActivity(MainActivity.intent(service, tab, allowMicrophone).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /** Built at the tap, so a settings change applies to the next take without a restart. */
@@ -154,9 +176,53 @@ class TakeController(
         if (run.fieldId.leftBy(session, restarting)) run.engine.detach() else onFieldChanged()
     }
 
+    /** How long the open take has recorded, for the bar's clock. */
+    fun recordedMs(): Long = open?.recordedSoFarMs ?: 0
+
     private fun dispatch(current: TakeSession, event: TakeEvent) {
         val run = runs[current]
+        val wasEnded = current.ended
         for (effect in current.on(event)) execute(current, run, effect)
+        if (current !== session) return
+        if (!current.ended) syncBar(current) else if (!wasEnded) closeBar(current, event)
+    }
+
+    /** The bar comes and goes with the button, so a take finishing behind another screen has neither. */
+    private fun syncBar(current: TakeSession) {
+        val run = runs[current]
+        if (run == null || !overlay.isShowing) {
+            bar.hide()
+            return
+        }
+        bar.avoid(inTheWay())
+        bar.show(
+            if (current.take.state == TakeState.OPEN) BarState.Recording
+            else BarState.Writing(microphoneLost = current.stopTrigger == TakeSession.TRIGGER_MIC, canSkip = run.engine.cleaningForStop),
+        )
+    }
+
+    private fun closeBar(current: TakeSession, event: TakeEvent) {
+        if (event is TakeEvent.Tap && !event.micGranted) notice = BarState.Ended(BarNotice.MICROPHONE_BLOCKED)
+        if (shutDown) notice = null
+        notice?.let {
+            bar.avoid(inTheWay())
+            bar.show(it.copy(recordedMs = current.recordedSoFarMs, canRetry = overlay.isShowing))
+        } ?: bar.hide()
+    }
+
+    private var inTheWayAtMs = 0L
+    private var inTheWay = emptyList<Bounds>()
+
+    /** The field being written into and a button dragged off the keyboard. Asking the app costs a call into its process, so not at every tick. */
+    private fun inTheWay(): List<Bounds> {
+        val now = SystemClock.uptimeMillis()
+        if (now - inTheWayAtMs < IN_THE_WAY_MS) return inTheWay
+        inTheWayAtMs = now
+        inTheWay = listOfNotNull(
+            service.focusedField()?.let { FieldBounds.toKeepClear(it, bar.area()) },
+            overlay.lastShown?.takeIf { overlay.isShowing && overlay.isDragged },
+        )
+        return inTheWay
     }
 
     private fun execute(current: TakeSession, run: TakeRun?, effect: TakeEffect) {
@@ -175,7 +241,8 @@ class TakeController(
                 scheduleBubble()
             }
             TakeEffect.HideBubble -> bubble.hide()
-            is TakeEffect.SetButton -> overlay.setMode(effect.mode)
+            // A failure's flash can outlast the take that follows it from the bar's Retry.
+            is TakeEffect.SetButton -> if (current === session) overlay.setMode(effect.mode)
             TakeEffect.Recheck -> service.recheck()
             is TakeEffect.Insert -> run?.let { insert(current, it, effect.trigger) }
             is TakeEffect.CopyUnplaced -> run?.let { copyUnplaced(current, it, effect.reason, effect.trigger) }
@@ -233,14 +300,19 @@ class TakeController(
                 Log.e(tag, "take failed", e)
                 dispatch(current, TakeEvent.Error)
             },
-            onTick = { runs[current]?.let { if (cfg.stopSilenceS?.let { limit -> engine.silenceS() >= limit } == true) dispatch(current, TakeEvent.Silence) } },
+            onTick = {
+                runs[current]?.let {
+                    if (cfg.stopSilenceS?.let { limit -> engine.silenceS() >= limit } == true) dispatch(current, TakeEvent.Silence)
+                    if (current === session && !current.ended) syncBar(current)
+                }
+            },
         )
         driver.onWritesHeld = { held -> dispatch(current, TakeEvent.WritesHeld(held)) }
         models.onCleanerLoaded = driver::wake
         val preview = PreviewRecognizer(models::awaitPreview, bubbleText::preview)
         val pcm = File(takesDir, "${take.id}.pcm")
         val level = AudioLevel()
-        val recorder = Recorder(pcm, onFailure = { e ->
+        val recorder = service.capture(pcm, onFailure = { e ->
             Log.e(tag, "recording failed", e)
             handler.post { dispatch(current, TakeEvent.MicFailed) }
         }) { samples, length ->
@@ -260,6 +332,7 @@ class TakeController(
             recorder.start()
         } catch (e: Exception) {
             Log.e(tag, "recording failed to start", e)
+            notice = BarState.Ended(BarNotice.MICROPHONE_UNAVAILABLE)
             dispatch(current, TakeEvent.RecorderStartFailed)
             return
         }
@@ -274,7 +347,7 @@ class TakeController(
     /** Only once the recorder runs: a foreground service stopped before it could start, as a failed take would, crashes the app. */
     private fun holdMicrophone() {
         try {
-            service.startForegroundService(Intent(service, RecordingService::class.java))
+            service.startForegroundService(RecordingService.recording(service, 0))
         } catch (e: Exception) {
             Log.e(tag, "microphone foreground service refused", e)
         }
@@ -302,6 +375,7 @@ class TakeController(
 
     private fun startRecorder(current: TakeSession, run: TakeRun) {
         media.pause()
+        RecordingService.showRecording(service, current.recordedSoFarMs)
         try {
             run.recorder.start()
         } catch (e: Exception) {
@@ -313,6 +387,7 @@ class TakeController(
     private fun stopEngine(current: TakeSession, run: TakeRun) {
         Log.i(tag, "take stop trigger=${current.stopTrigger}")
         run.stoppedAtMs = SystemClock.elapsedRealtime()
+        RecordingService.showWriting(service)
         run.driver.stop()
     }
 
@@ -390,9 +465,7 @@ class TakeController(
         val body = Pipeline.continuing(placement.body, fieldText, caretBefore)
         val written = Pipeline.takeOpener(fieldText, caretBefore) + body
         val outcome = inserter.insert(field, written)
-        if (outcome.copied) {
-            Toast.makeText(service, R.string.copied_to_clipboard, Toast.LENGTH_LONG).show()
-        }
+        if (outcome.copied) notice = BarState.Ended(BarNotice.COPIED_UNCONFIRMED)
         run.sampler.stop()
         val caretAfter = inserter.readCaret(field)
         stampTextTiming(current, run, writingNow = true)
@@ -424,7 +497,7 @@ class TakeController(
             Log.e(tag, "could not copy the dictation to the clipboard", e)
             false
         }
-        if (copied) Toast.makeText(service, R.string.copied_to_clipboard, Toast.LENGTH_LONG).show()
+        notice = BarState.Ended(BarNotice.unplaced(reason, copied))
         stampTextTiming(current, run, writingNow = false)
         log.unplaced(current, run, reason, trigger, clip, copied)
     }
@@ -432,6 +505,9 @@ class TakeController(
     private fun logDiscard(current: TakeSession, run: TakeRun, reason: DiscardReason, trigger: String?) {
         run.engine.dropProvisional()
         stampTextTiming(current, run, writingNow = false)
+        if (reason == DiscardReason.ERROR && notice == null) {
+            notice = BarState.Ended(if (run.engine.firstWriteMs == null) BarNotice.NOTHING_WRITTEN else BarNotice.CUT_SHORT)
+        }
         log.discarded(current, run, reason, trigger)
     }
 
@@ -462,7 +538,7 @@ class TakeController(
         bubble.hide()
         runs.remove(current)
         media.resume()
-        service.stopService(Intent(service, RecordingService::class.java))
+        RecordingService.stop(service)
     }
 
     /** The preview and the models are let go once no job is using them. */
@@ -542,6 +618,7 @@ class TakeController(
     companion object {
         private const val UNKNOWN_PACKAGE = "unknown"
         private const val BUBBLE_MS = 100L
+        private const val IN_THE_WAY_MS = 400L
         private const val WARM_MS = 30_000L
     }
 }

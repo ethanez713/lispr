@@ -17,6 +17,15 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    buildTypes {
+        // Installs beside the app to try its screens on made-up takes: see src/sample.
+        create("sample") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".sample"
+            matchingFallbacks += "debug"
+        }
+    }
+
     sourceSets {
         getByName("main").assets.srcDir("../../config")
         getByName("test").resources.srcDirs("../../tests/fixtures", "../../config")

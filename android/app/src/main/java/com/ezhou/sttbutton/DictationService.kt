@@ -14,14 +14,17 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import java.io.File
 
 /**
  * Keeps the button on screen exactly while Gboard's microphone is there to be used: the keyboard is
  * up on a panel that has the voice key, and it is typing into a field of the focused window.
  */
-class DictationService : AccessibilityService() {
+open class DictationService : AccessibilityService() {
     private lateinit var overlay: Overlay
     private lateinit var bubble: BubbleOverlay
+    internal lateinit var bar: BarOverlay
+        private set
     private lateinit var controller: TakeController
     /** true English, false another language, null unresolved. */
     private var english: Boolean? = null
@@ -52,7 +55,14 @@ class DictationService : AccessibilityService() {
             bands = { controller.currentBands() },
         )
         bubble = BubbleOverlay(this)
-        controller = TakeController(this, overlay, bubble).also {
+        bar = BarOverlay(
+            this,
+            bands = { controller.currentBands() },
+            recordedMs = { controller.recordedMs() },
+            onAction = { controller.onBarAction(it) },
+            onMoved = ::seatBubble,
+        )
+        controller = TakeController(this, overlay, bubble, bar).also {
             it.logProcessExits()
             it.pruneLog()
         }
@@ -63,6 +73,14 @@ class DictationService : AccessibilityService() {
         english = resolveEnglish()
         reconcile()
     }
+
+    /** The bubble sits on the bar, or where the bar would be while there is none. */
+    private fun seatBubble() {
+        val area = bar.area()
+        bubble.setSpot(area.left, area.right, bar.top?.minus((BUBBLE_GAP_DP * resources.displayMetrics.density).toInt()) ?: area.bottom)
+    }
+
+    internal open fun capture(file: File, onFailure: (Throwable) -> Unit, sink: (ShortArray, Int) -> Unit): Capture = Recorder(file, onFailure, sink)
 
     override fun onCreateInputMethod(): InputMethod = SessionInputMethod(this).also {
         it.listener = object : SessionInputMethod.Listener {
@@ -141,6 +159,7 @@ class DictationService : AccessibilityService() {
         contentResolver.unregisterContentObserver(imeObserver)
         handler.removeCallbacks(reread)
         if (::controller.isInitialized) controller.shutdown()
+        if (::bar.isInitialized) bar.hide()
         if (::overlay.isInitialized) overlay.remove()
         super.onDestroy()
     }
@@ -180,15 +199,17 @@ class DictationService : AccessibilityService() {
         val ime = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         if (ime == null) {
             slide.gone()
+            bar.setKeyboard(null)
             return removed("no keyboard window")
         }
         val imeBounds = Rect().also(ime::getBoundsInScreen)
         val motion = slide.read(imeBounds.top, imeBounds.bottom, overlay.screen().bottom)
+        bar.setKeyboard(imeBounds.takeIf { motion != KeyboardMotion.LEAVING })
         if (motion == KeyboardMotion.LEAVING) return removed("keyboard sliding out")
-        bubble.setAnchor(imeBounds)
+        seatBubble()
         val field = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val fieldShape = if (field != null) {
-            if (field.packageName == packageName && field.viewIdResourceName != TRY_FIELD_ID) return removed("own app")
+            if (field.packageName == packageName && field.viewIdResourceName != "$packageName:id/try_field") return removed("own app")
             FieldPolicy.exclusion(field.isPassword, field.inputType)?.let { return removed(it) }
             "pkg=${field.packageName} editable=${field.isEditable} inputType=0x${field.inputType.toString(16)}"
         } else {
@@ -265,7 +286,7 @@ class DictationService : AccessibilityService() {
 
         private const val TRACE = "SttTrace"
         private const val FALLBACK_DP = 48
-        private const val TRY_FIELD_ID = "com.ezhou.sttbutton:id/try_field"
+        private const val BUBBLE_GAP_DP = 6
         private const val REREAD_MS = 100L
         private const val KEY_VOICE_KEY_SEEN = "voice_key_seen"
         private const val FIELD_EVENTS = AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:label="Lispr sample"
+        tools:replace="android:label">
+
+        <service
+            android:name=".DictationService"
+            tools:node="remove" />
+
+        <service
+            android:name=".SampleDictationService"
+            android:exported="true"
+            android:label="Lispr sample"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- The adb shell holds DUMP and installed apps cannot, so only adb reaches it. -->
+        <receiver
+            android:name=".SampleStates"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

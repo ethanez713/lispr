@@ -51,6 +51,9 @@ sealed interface TakeEvent {
     /** Events a [TakeEffect.Schedule] asks to have sent back. */
     data class HiddenCheckDue(val token: Int) : TakeEvent
     data object FlashEnded : TakeEvent
+
+    /** The user would rather have the words as heard than wait for the clean that is running. */
+    data object SkipCleanup : TakeEvent
 }
 
 sealed interface TakeEffect {
@@ -109,6 +112,9 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
         private set
     private var recordingSinceMs = 0L
     private var recordedMs = 0L
+
+    /** How long the microphone has recorded into this take so far. */
+    val recordedSoFarMs: Long get() = recordedMs + if (phase == Phase.OPEN && take.state == TakeState.OPEN) clock() - recordingSinceMs else 0
 
     /** "done" once the engine finishes; "abandoned" when the take ends without that. */
     var cleanup = "abandoned"
@@ -174,6 +180,7 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
                 flashing = false
                 out += TakeEffect.SetButton(buttonMode)
             }
+            TakeEvent.SkipCleanup -> if (isOpen && take.state == TakeState.STOPPING) out += TakeEffect.CancelCleaner
         }
     }
 
@@ -288,7 +295,9 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
     }
 
     private fun discard(reason: DiscardReason, trigger: String?, out: MutableList<TakeEffect>) {
+        val recorded = recordedSoFarMs
         if (!take.discard(reason)) return
+        recordedMs = recorded
         out += TakeEffect.StopRecorder
         out += TakeEffect.LogDiscard(reason, trigger)
         if (reason == DiscardReason.ERROR) flash(out)

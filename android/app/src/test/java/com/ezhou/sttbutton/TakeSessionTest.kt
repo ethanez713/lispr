@@ -467,4 +467,40 @@ class TakeSessionTest {
         walk(emptyList())
         assertTrue(sequences > 1_000)
     }
+
+    @Test
+    fun given_a_take_being_cleaned_when_the_cleanup_is_skipped_then_only_the_cleaner_is_cancelled() {
+        val s = session()
+        s.open()
+        assertTrue(s.on(TakeEvent.SkipCleanup).isEmpty())
+
+        s.on(TakeEvent.Tap(true))
+        assertEquals(listOf(TakeEffect.CancelCleaner), s.on(TakeEvent.SkipCleanup))
+        assertEquals(TakeState.STOPPING, s.take.state)
+
+        s.on(TakeEvent.EngineFinished(Delivery.INSERT))
+        assertTrue(s.on(TakeEvent.SkipCleanup).isEmpty())
+    }
+
+    @Test
+    fun given_a_recording_when_time_passes_then_what_it_has_recorded_grows_until_it_stops() {
+        val s = session()
+        s.open()
+        now += 4_000
+        assertEquals(4_000, s.recordedSoFarMs)
+
+        s.on(TakeEvent.Tap(true))
+        now += 9_000
+        assertEquals(4_000, s.recordedSoFarMs)
+    }
+
+    @Test
+    fun given_a_recording_when_it_is_thrown_away_then_what_it_had_recorded_is_still_known() {
+        val s = session()
+        s.open()
+        now += 7_000
+        s.on(TakeEvent.Error)
+        now += 1_000
+        assertEquals(7_000, s.recordedSoFarMs)
+    }
 }

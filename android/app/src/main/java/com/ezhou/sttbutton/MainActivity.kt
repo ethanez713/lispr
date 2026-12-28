@@ -4,303 +4,242 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
-import android.text.InputType
 import android.util.Log
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
-import android.view.Window
 import android.view.WindowInsets
-import android.view.inputmethod.InputMethodManager
-import android.widget.Button
-import android.widget.EditText
+import android.view.accessibility.AccessibilityManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
-import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.TextView
-import java.io.File
-import java.io.IOException
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
-/** Setup status and the button's style. The style is read by [Overlay] from the same preferences as it changes. */
+enum class Tab(val title: Int, val icon: Int) {
+    TAKES(R.string.tab_takes, R.drawable.ic_takes),
+    WRITING(R.string.tab_writing, R.drawable.ic_writing),
+    BUTTON(R.string.tab_button, R.drawable.ic_mic),
+    SETUP(R.string.tab_setup, R.drawable.ic_setup),
+}
+
+/** One tab's screen. */
+interface Page {
+    val view: View
+
+    /** The page came into view, or something it shows may have changed while it was. */
+    fun refresh()
+
+    /** The page is about to be left for another tab. */
+    fun leave() = Unit
+
+    fun save(state: Bundle) = Unit
+}
+
+/** The app's screen: four tabs, and what they share. */
 class MainActivity : Activity() {
-    private val prefs by lazy { getSharedPreferences(ButtonStyle.PREFS, MODE_PRIVATE) }
-    private val density by lazy { resources.displayMetrics.density }
-    private var style = ButtonStyle()
-    private lateinit var serviceStatus: TextView
-    private lateinit var microphoneStatus: TextView
-    private lateinit var grantMicrophone: Button
-    private lateinit var unhide: Button
-    private lateinit var previewIdle: View
-    private lateinit var previewRecording: View
-    private lateinit var sizeLabel: TextView
-    private lateinit var opacityLabel: TextView
-    private lateinit var gapLabel: TextView
-    private lateinit var gapSlider: SeekBar
-    private lateinit var idleSwatches: LinearLayout
-    private lateinit var recordingSwatches: LinearLayout
-    private lateinit var recentList: LinearLayout
-    private lateinit var stylesSection: StylesSection
+    lateinit var ui: Ui
+        private set
+    val names by lazy { AppNames(this) }
+    val history by lazy { TakeHistory.of(filesDir) }
+    private lateinit var pages: Map<Tab, Page>
+    private lateinit var frame: FrameLayout
+    private lateinit var nav: LinearLayout
+    private lateinit var toasts: FrameLayout
+    private var tab = Tab.TAKES
+    private val refusals by lazy { getSharedPreferences("refused_permissions", MODE_PRIVATE) }
+    private var couldExplain = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestWindowFeature(Window.FEATURE_NO_TITLE)
-        style = ButtonStyle.load(prefs)
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply {
-            addView(content)
-            // The window draws edge to edge, so the bars' height is padded here rather than drawn under.
-            setOnApplyWindowInsetsListener { v, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                v.setPadding(bars.left + dp(20), bars.top + dp(12), bars.right + dp(20), bars.bottom + dp(20))
-                insets
-            }
+        ui = Ui(this)
+        val state = savedInstanceState ?: Bundle.EMPTY
+        pages = mapOf(
+            Tab.TAKES to TakesPage(this, state),
+            Tab.WRITING to WritingPage(this, state),
+            Tab.BUTTON to ButtonPage(this),
+            Tab.SETUP to SetupPage(this),
+        )
+        frame = FrameLayout(this)
+        toasts = FrameLayout(this)
+        nav = LinearLayout(this).apply { setBackgroundColor(ui.color(R.color.panel)) }
+        val root = ui.column().apply {
+            addView(FrameLayout(context).apply {
+                addView(frame, FrameLayout.LayoutParams(MATCH, MATCH))
+                addView(toasts, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+            }, ui.params(MATCH, 0, 1f))
+            addView(ui.rule())
+            addView(nav, ui.params(MATCH, WRAP))
         }
-        content.addView(text(getString(R.string.app_name), 26f, bold = true))
-        setup(content)
-        button(content)
-        stylesSection = StylesSection(this)
-        content.addView(header(R.string.section_styles))
-        stylesSection.addTo(content)
-        content.addView(header(R.string.section_about))
-        content.addView(text(getString(R.string.restricted_settings_hint), 13f))
-        content.addView(text(getString(R.string.licenses), 12f))
-        content.addView(header(R.string.section_recent))
-        recentList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(recentList)
-        setContentView(scroll)
-        restyle()
+        setContentView(root)
+        root.setOnApplyWindowInsetsListener { v, insets -> v.fit(insets) }
+        tab = Tab.entries[state.getInt(STATE_TAB, tab.ordinal)]
+        if (savedInstanceState == null) follow(intent) else show(tab)
     }
 
-    private fun setup(content: LinearLayout) {
-        content.addView(header(R.string.section_setup))
-        serviceStatus = text("", 15f).also(content::addView)
-        content.addView(Button(this).apply {
-            setText(R.string.open_accessibility)
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        })
-        microphoneStatus = text("", 15f).also(content::addView)
-        grantMicrophone = Button(this).apply {
-            setText(R.string.grant_microphone)
-            setOnClickListener { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1) }
-        }.also(content::addView)
+    private fun View.fit(insets: WindowInsets): WindowInsets {
+        val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        val keyboard = insets.getInsets(WindowInsets.Type.ime()).bottom
+        val typing = keyboard > bars.bottom
+        setPadding(bars.left, bars.top, bars.right, if (typing) keyboard else 0)
+        // The page has little height left over a keyboard, and none of the tabs is where the user is typing.
+        nav.visibility = if (typing) View.GONE else View.VISIBLE
+        nav.setPadding(0, 0, 0, bars.bottom)
+        return insets
     }
 
-    private fun button(content: LinearLayout) {
-        content.addView(header(R.string.section_button))
-        tryField(content)
-        previewIdle = View(this)
-        previewRecording = View(this)
-        content.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(PREVIEW_DP * ButtonStyle.SIZE_RANGE.last / 100 + 8)
-            addView(previewIdle)
-            addView(previewRecording)
-            addView(text(getString(R.string.preview_label), 13f).apply { setPadding(dp(12), 0, 0, 0) })
-        })
-        content.addView(RadioGroup(this).apply {
-            val over = RadioButton(context).apply { id = View.generateViewId(); setText(R.string.placement_over) }
-            val left = RadioButton(context).apply { id = View.generateViewId(); setText(R.string.placement_left) }
-            addView(over)
-            addView(left)
-            check(if (style.placement == ButtonPlacement.OVER_MIC) over.id else left.id)
-            setOnCheckedChangeListener { _, id ->
-                change(style.copy(placement = if (id == over.id) ButtonPlacement.OVER_MIC else ButtonPlacement.LEFT_OF_MIC))
-            }
-        })
-        gapLabel = text("", 15f).also(content::addView)
-        gapSlider = slider(ButtonStyle.GAP_RANGE, style.gapPx, GAP_STEP) { change(style.copy(gapPx = it)) }.also(content::addView)
-        sizeLabel = text("", 15f).also(content::addView)
-        content.addView(slider(ButtonStyle.SIZE_RANGE, style.sizePct, SLIDER_STEP) { change(style.copy(sizePct = it)) })
-        opacityLabel = text("", 15f).also(content::addView)
-        content.addView(slider(ButtonStyle.OPACITY_RANGE, style.opacityPct, SLIDER_STEP) { change(style.copy(opacityPct = it)) })
-        content.addView(text(getString(R.string.idle_color), 15f))
-        idleSwatches = swatches { change(style.copy(idleRgb = it)) }.also(content::addView)
-        content.addView(text(getString(R.string.recording_color), 15f))
-        recordingSwatches = swatches { change(style.copy(recordingRgb = it)) }.also(content::addView)
-        content.addView(text(getString(R.string.drag_hint), 13f))
-        unhide = Button(this).apply {
-            setText(R.string.unhide)
-            setOnClickListener {
-                Overlay.unhide(context)
-                isEnabled = false
-            }
-        }.also(content::addView)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        follow(intent)
     }
 
-    /** A field of this app's own, so the button and its live preview can be tried with the keyboard up. */
-    private fun tryField(content: LinearLayout) {
-        val field = EditText(this).apply {
-            id = R.id.try_field
-            setHint(R.string.try_hint)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            minLines = 3
-            gravity = Gravity.TOP
+    private fun follow(intent: Intent) {
+        show(Tab.entries.getOrElse(intent.getIntExtra(EXTRA_TAB, tab.ordinal)) { Tab.TAKES })
+        if (intent.getBooleanExtra(EXTRA_ALLOW_MICROPHONE, false)) {
+            intent.removeExtra(EXTRA_ALLOW_MICROPHONE)
+            allowMicrophone()
         }
-        content.addView(field)
-        content.addView(Button(this).apply {
-            setText(R.string.show_keyboard)
-            setOnClickListener {
-                field.requestFocus()
-                getSystemService(InputMethodManager::class.java).showSoftInput(field, 0)
-            }
-        })
+    }
+
+    fun show(next: Tab) {
+        if (next != tab) pages.getValue(tab).leave()
+        tab = next
+        frame.removeAllViews()
+        frame.addView(pages.getValue(next).view, FrameLayout.LayoutParams(MATCH, MATCH))
+        buildNav()
+        pages.getValue(next).refresh()
+    }
+
+    fun tryDictation() {
+        show(Tab.BUTTON)
+        (pages.getValue(Tab.BUTTON) as ButtonPage).openKeyboard()
+    }
+
+    private fun buildNav() {
+        nav.removeAllViews()
+        for (entry in Tab.entries) nav.addView(navItem(entry, entry == tab), ui.params(0, WRAP, 1f))
+    }
+
+    private fun navItem(entry: Tab, chosen: Boolean): View {
+        val color = ui.color(if (chosen) R.color.ink else R.color.muted)
+        return ui.column().apply {
+            gravity = Gravity.CENTER
+            minimumHeight = ui.dp(52)
+            background = ui.pressable(null)
+            isSelected = chosen
+            contentDescription = getString(entry.title)
+            addView(ui.icon(entry.icon, 20, color))
+            addView(ui.oneLine(ui.text(getString(entry.title), if (chosen) Type.TINY_BOLD else Type.TINY, color)).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, ui.dp(2), 0, 0)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            setOnClickListener { if (entry != tab) show(entry) }
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        serviceStatus.setText(if (serviceEnabled()) R.string.service_on else R.string.service_off)
-        refreshMicrophone()
-        unhide.isEnabled = Overlay.isHidden(this)
-        showRecent()
-        stylesSection.refresh()
+        pages.getValue(tab).refresh()
     }
 
-    private fun showRecent() {
-        recentList.removeAllViews()
-        val takes = try {
-            RecentTakes.read(File(filesDir, "logs/edits.jsonl"))
-        } catch (e: IOException) {
-            Log.w(DictationService.TAG, "could not read the edit log", e)
-            emptyList()
-        }
-        if (takes.isEmpty()) {
-            recentList.addView(text(getString(R.string.recent_empty), 15f))
-            return
-        }
-        for (take in takes) recentList.addView(recentRow(take))
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_TAB, tab.ordinal)
+        for (page in pages.values) page.save(outState)
     }
 
-    private fun recentRow(take: RecentTake) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        minimumHeight = dp(48)
-        setPadding(0, dp(6), 0, dp(6))
-        isClickable = true
-        isFocusable = true
-        val ripple = TypedValue()
-        theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
-        setBackgroundResource(ripple.resourceId)
-        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        addView(text(getString(R.string.recent_meta, formatWhen(take), take.pkg), 13f))
-        addView(text(take.text, 15f))
-        setOnClickListener { copyDictation(take.text) }
+    /** A tab's top line: its name, then [end]. */
+    fun header(title: String, vararg end: View) = ui.line(gap = 4).apply {
+        minimumHeight = ui.dp(44)
+        setPadding(ui.dp(14), 0, ui.dp(12), 0)
+        addView(ui.oneLine(ui.text(title, Type.TITLE)).apply {
+            letterSpacing = -0.02f
+            isAccessibilityHeading = true
+            layoutParams = ui.params(0, WRAP, 1f)
+        })
+        for (view in end) addView(view)
     }
 
-    private fun formatWhen(take: RecentTake): String =
-        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT).format(take.at.atZone(ZoneId.systemDefault()))
-
-    private fun copyDictation(value: String) {
-        try {
-            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("dictation", value))
-        } catch (e: RuntimeException) {
-            Log.w(DictationService.TAG, "could not copy the dictation", e)
-        }
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) = refreshMicrophone()
-
-    private fun refreshMicrophone() {
-        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        microphoneStatus.setText(if (granted) R.string.microphone_on else R.string.microphone_off)
-        grantMicrophone.visibility = if (granted) View.GONE else View.VISIBLE
-    }
-
-    private fun change(next: ButtonStyle) {
-        style = next
-        next.save(prefs)
-        restyle()
-    }
-
-    private fun restyle() {
-        val left = style.placement == ButtonPlacement.LEFT_OF_MIC
-        gapLabel.text = getString(R.string.gap_label, style.gapPx)
-        gapLabel.isEnabled = left
-        gapSlider.isEnabled = left
-        sizeLabel.text = getString(R.string.size_label, style.sizePct)
-        opacityLabel.text = getString(R.string.opacity_label, style.opacityPct)
-        val side = dp(PREVIEW_DP * style.sizePct / 100)
-        for ((view, mode) in listOf(previewIdle to ButtonMode.IDLE, previewRecording to ButtonMode.RECORDING)) {
-            view.background = Overlay.buttonDrawable(style.color(mode), density)
-            view.layoutParams = LinearLayout.LayoutParams(side, side).apply { marginEnd = dp(12) }
-        }
-        mark(idleSwatches, style.idleRgb)
-        mark(recordingSwatches, style.recordingRgb)
-    }
-
-    private fun swatches(onPick: (Int) -> Unit) = LinearLayout(this).apply {
-        setPadding(0, dp(4), 0, dp(12))
-        for (rgb in ButtonStyle.PRESETS) {
-            addView(View(context).apply {
-                tag = rgb
-                layoutParams = LinearLayout.LayoutParams(dp(SWATCH_DP), dp(SWATCH_DP)).apply { marginEnd = dp(8) }
-                setOnClickListener { onPick(rgb) }
+    /** Says what just happened, with a way back when [onUndo] is given. */
+    fun toast(message: String, icon: Int = R.drawable.ic_check, onUndo: (() -> Unit)? = null) {
+        val ink = ui.color(R.color.on_ink)
+        val panel = ui.line(gap = 8).apply {
+            minimumHeight = ui.dp(44)
+            setPadding(ui.dp(12), 0, ui.dp(if (onUndo == null) 12 else 4), 0)
+            background = ui.rounded(ui.color(R.color.ink), 12)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            addView(ui.icon(icon, 16, ink))
+            addView(ui.text(message, Type.HEAD, ink).apply {
+                typeface = Fonts.of(context, 700)
+                layoutParams = ui.params(0, WRAP, 1f)
             })
         }
+        if (onUndo != null) panel.addView(ui.text(getString(R.string.undo), Type.HEAD, ink).apply {
+            gravity = Gravity.CENTER
+            minHeight = ui.dp(Ui.TOUCH)
+            setPadding(ui.dp(12), 0, ui.dp(12), 0)
+            background = ui.pressable(null, ui.rounded(ink, 8))
+            ui.asButton(this)
+            setOnClickListener {
+                toasts.removeAllViews()
+                onUndo()
+            }
+        })
+        toasts.removeAllViews()
+        toasts.addView(panel, FrameLayout.LayoutParams(MATCH, WRAP).apply { setMargins(ui.dp(12), 0, ui.dp(12), ui.dp(10)) })
+        val flags = AccessibilityManager.FLAG_CONTENT_TEXT or if (onUndo == null) 0 else AccessibilityManager.FLAG_CONTENT_CONTROLS
+        val hold = getSystemService(AccessibilityManager::class.java).getRecommendedTimeoutMillis(if (onUndo == null) 2_000 else 6_000, flags)
+        panel.postDelayed({ if (panel.parent === toasts) toasts.removeView(panel) }, hold.toLong())
     }
 
-    private fun mark(row: LinearLayout, selected: Int) {
-        val ring = TypedValue().also { theme.resolveAttribute(android.R.attr.colorForeground, it, true) }.data
-        for (i in 0 until row.childCount) {
-            val swatch = row.getChildAt(i)
-            val rgb = swatch.tag as Int
-            swatch.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(rgb or (0xFF shl 24))
-                if (rgb == selected) setStroke(dp(3), ring)
-            }
+    fun copy(text: String) {
+        try {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("dictation", text))
+            toast(getString(R.string.copied))
+        } catch (e: RuntimeException) {
+            Log.w(DictationService.TAG, "could not copy the dictation", e)
+            toast(getString(R.string.copy_failed), R.drawable.ic_close)
         }
     }
 
-    private fun slider(range: IntRange, value: Int, step: Int, onChange: (Int) -> Unit) = SeekBar(this).apply {
-        max = (range.last - range.first) / step
-        progress = (value - range.first) / step
-        setPadding(dp(12), dp(8), dp(12), dp(16))
-        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser) onChange(range.first + progress * step)
-            }
-            override fun onStartTrackingTouch(bar: SeekBar) = Unit
-            override fun onStopTrackingTouch(bar: SeekBar) = Unit
-        })
+    fun openAccessibilitySettings() = startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+
+    fun openAppSettings() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+
+    fun allowMicrophone() = ask(Manifest.permission.RECORD_AUDIO)
+
+    fun allowNotifications() = ask(Manifest.permission.POST_NOTIFICATIONS)
+
+    private fun ask(permission: String) {
+        couldExplain = shouldShowRequestPermissionRationale(permission)
+        requestPermissions(arrayOf(permission), 0)
     }
 
-    private fun header(title: Int) = text(getString(title), 13f, bold = true).apply {
-        isAllCaps = true
-        setPadding(0, dp(24), 0, dp(4))
+    /**
+     * After a second refusal Android answers for the user without showing its dialog, so the only way left is the
+     * app's settings page. The refusal itself does not open it: the user has just said no.
+     */
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        val permission = permissions.firstOrNull() ?: return
+        val refused = grantResults.firstOrNull() == PackageManager.PERMISSION_DENIED
+        val canExplain = shouldShowRequestPermissionRationale(permission)
+        val refusedBefore = refusals.getBoolean(permission, false)
+        if (refused && refusedBefore && !canExplain && !couldExplain) openAppSettings()
+        refusals.edit().putBoolean(permission, refused && (canExplain || refusedBefore)).apply()
+        pages.getValue(tab).refresh()
     }
 
-    private fun text(value: String, sp: Float, bold: Boolean = false) = TextView(this).apply {
-        text = value
-        textSize = sp
-        if (bold) setTypeface(typeface, Typeface.BOLD)
-        setPadding(0, dp(4), 0, dp(4))
-        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    }
+    companion object {
+        private const val STATE_TAB = "tab"
+        private const val EXTRA_TAB = "tab"
+        private const val EXTRA_ALLOW_MICROPHONE = "allow_microphone"
 
-    private fun dp(value: Int) = (value * density).toInt()
-
-    private fun serviceEnabled(): Boolean {
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-        val self = ComponentName(this, DictationService::class.java)
-        return enabled.split(':').mapNotNull(ComponentName::unflattenFromString).contains(self)
-    }
-
-    private companion object {
-        const val PREVIEW_DP = 44
-        const val SWATCH_DP = 34
-        const val SLIDER_STEP = 5
-        const val GAP_STEP = 2
+        fun intent(context: Context, tab: Tab, allowMicrophone: Boolean = false): Intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra(EXTRA_TAB, tab.ordinal)
+            .putExtra(EXTRA_ALLOW_MICROPHONE, allowMicrophone)
     }
 }

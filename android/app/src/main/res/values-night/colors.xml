@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#121210</color>
+    <color name="panel">#1D1D1A</color>
+    <color name="raised">#2A2A26</color>
+    <color name="line">#33332E</color>
+    <color name="ink">#F4F4F0</color>
+    <color name="on_ink">#1A1A18</color>
+    <color name="muted">#B0B0A8</color>
+    <color name="faint">#92928A</color>
+    <color name="red_text">#FF8593</color>
+    <color name="red_wash">#3B1820</color>
+    <color name="good">#7FD0A2</color>
+    <color name="copied">#FFC46B</color>
+    <color name="track">#2A2A26</color>
+    <color name="segment_track">#121210</color>
+    <color name="switch_knob_off">#B0B0A8</color>
+    <color name="slider_thumb">#FFFFFF</color>
+    <color name="bubble">#26262A</color>
+</resources>

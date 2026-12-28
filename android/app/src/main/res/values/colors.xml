@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#F6F6F4</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="raised">#E9E9E4</color>
+    <color name="line">#DEDED8</color>
+    <color name="ink">#1A1A18</color>
+    <color name="on_ink">#FFFFFF</color>
+    <color name="muted">#5C5C56</color>
+    <color name="faint">#7A7A73</color>
+    <color name="red_text">#B81D31</color>
+    <color name="red_wash">#FBE0E3</color>
+    <color name="good">#1C7048</color>
+    <color name="copied">#855000</color>
+    <color name="track">#D3D3CC</color>
+    <color name="segment_track">#E9E9E4</color>
+    <color name="switch_knob_off">#FFFFFF</color>
+    <color name="slider_thumb">#D6293E</color>
+
+    <!-- The same in both themes. -->
+    <color name="red">#D6293E</color>
+    <color name="bar_starting">#5B1420</color>
+    <color name="bar_dark">#2A2A26</color>
+    <color name="bar_failed">#A63E08</color>
+    <color name="bar_done_text">#B81D31</color>
+    <color name="bar_red_text">#FF8593</color>
+    <color name="bar_copied">#FFC46B</color>
+    <color name="bubble">#202124</color>
+    <color name="bubble_preview">#A9ADB3</color>
+</resources>

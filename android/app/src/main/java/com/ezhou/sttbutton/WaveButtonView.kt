@@ -6,45 +6,79 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
 
+/** The round button in each of its modes, over the keyboard and in the app's previews. */
 @SuppressLint("ViewConstructor")
 class WaveButtonView(
     context: Context,
     private val bands: () -> DoubleArray?,
     initialMode: ButtonMode,
+    style: ButtonStyle,
+    /** False for a still picture of the mode. */
+    private val live: Boolean = true,
 ) : View(context) {
+    private val density = resources.displayMetrics.density
     private var mode = initialMode
-    private var arcColor = Color.WHITE
     private val smoother = BarSmoother()
     private var seconds = 0.0
     private var lastDrawnAt = 0L
     private var scheduled = false
     private val clip = Path()
-    private var clipW = -1
-    private var clipH = -1
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val arc = RectF()
     private val frame = Runnable { onFrame() }
 
-    init {
-        setWillNotDraw(false)
-    }
+    var style: ButtonStyle = style
+        set(value) {
+            field = value
+            invalidate()
+        }
 
-    fun setArcColor(color: Int) {
-        if (arcColor == color) return
-        arcColor = color
-        if (mode == ButtonMode.CLEANING) invalidate()
+    /** Whether a finger is on it, which darkens it to its full colour. */
+    var held = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    /** Whether Gboard's microphone is under it. While the disc is clear enough to see it, it is the resting glyph. */
+    var overMicrophone = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
+    init {
+        describe()
+        if (!live) smoothBands()
     }
 
     fun setMode(next: ButtonMode) {
         if (mode == next) return
         mode = next
+        describe()
         if (animates()) postFrame() else stopFrames()
         invalidate()
+    }
+
+    private fun describe() {
+        contentDescription = context.getString(when (mode) {
+            ButtonMode.IDLE -> R.string.button_says_dictate
+            ButtonMode.RECORDING -> R.string.button_says_stop
+            ButtonMode.CLEANING -> R.string.button_says_writing
+            ButtonMode.FAILED -> R.string.button_says_failed
+        })
     }
 
     override fun onAttachedToWindow() {
@@ -57,31 +91,70 @@ class WaveButtonView(
         super.onDetachedFromWindow()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        clip.rewind()
+        clip.addOval(0f, 0f, w.toFloat(), h.toFloat(), Path.Direction.CW)
+    }
+
     override fun onDraw(canvas: Canvas) {
-        if (!animates() || width == 0 || height == 0) return
-        ensureClip()
-        val diameter = width.toFloat()
+        if (width == 0 || height == 0) return
+        val look = style.look(mode, dark = resources.configuration.isNightModeActive, pressed = held)
+        val diameter = minOf(width, height).toFloat()
+        val ringWidth = (if (mode == ButtonMode.CLEANING) 2.5f else 1.5f) * density
+        val radius = (diameter - ringWidth) / 2f
+        fill.color = look.fill
+        canvas.drawCircle(width / 2f, height / 2f, radius, fill)
+        stroke.strokeWidth = ringWidth
+        stroke.color = look.ring
+        canvas.drawCircle(width / 2f, height / 2f, radius, stroke)
+        stroke.color = look.mark
+        when (mode) {
+            ButtonMode.IDLE -> if (!overMicrophone || Color.alpha(look.fill) > 0x80) drawWave(canvas, diameter)
+            ButtonMode.RECORDING -> drawBands(canvas, diameter)
+            ButtonMode.CLEANING -> drawArc(canvas, radius)
+            ButtonMode.FAILED -> drawCross(canvas, diameter)
+        }
+    }
+
+    private fun drawWave(canvas: Canvas, diameter: Float) {
+        val unit = diameter / 2f / GLYPH
+        stroke.strokeWidth = 2.4f * unit
+        val left = width / 2f - GLYPH / 2 * unit
+        val top = height / 2f - GLYPH / 2 * unit
+        for ((x, from, to) in WAVE) canvas.drawLine(left + x * unit, top + from * unit, left + x * unit, top + to * unit, stroke)
+    }
+
+    private fun drawCross(canvas: Canvas, diameter: Float) {
+        val reach = diameter * 0.13f
+        stroke.strokeWidth = diameter * 0.056f
+        val x = width / 2f
+        val y = height / 2f
+        canvas.drawLine(x - reach, y - reach, x + reach, y + reach, stroke)
+        canvas.drawLine(x + reach, y - reach, x - reach, y + reach, stroke)
+    }
+
+    private fun drawArc(canvas: Canvas, radius: Float) {
+        arc.set(width / 2f - radius, height / 2f - radius, width / 2f + radius, height / 2f + radius)
+        canvas.drawArc(arc, (-135 + seconds * TURN_DEGREES_PER_S % 360).toFloat(), 90f, false, stroke)
+    }
+
+    private fun drawBands(canvas: Canvas, diameter: Float) {
         val barWidth = BAR_WIDTH * diameter
         val gap = BAR_GAP * diameter
-        val total = BARS * barWidth + (BARS - 1) * gap
-        var left = (diameter - total) / 2f
-        val mid = height * 0.5f
-        paint.strokeWidth = barWidth
-        paint.color = if (mode == ButtonMode.CLEANING) arcColor else RECORDING_COLOR
+        var x = (width - BARS * barWidth - (BARS - 1) * gap) / 2f + barWidth / 2f
+        val middle = height / 2f
+        stroke.strokeWidth = barWidth
         canvas.save()
         canvas.clipPath(clip)
-        var i = 0
-        while (i < BARS) {
-            val half = BAR_HALF * height * smoother.level(i).toFloat()
-            val cx = left + barWidth * 0.5f
-            canvas.drawLine(cx, mid - half, cx, mid + half, paint)
-            left += barWidth + gap
-            i++
+        for (i in 0 until BARS) {
+            val half = BAR_HALF * diameter * smoother.level(i).toFloat()
+            canvas.drawLine(x, middle - half, x, middle + half, stroke)
+            x += barWidth + gap
         }
         canvas.restore()
     }
 
-    private fun animates() = mode == ButtonMode.RECORDING || mode == ButtonMode.CLEANING
+    private fun animates() = live && (mode == ButtonMode.RECORDING || mode == ButtonMode.CLEANING)
 
     private fun onFrame() {
         scheduled = false
@@ -90,57 +163,46 @@ class WaveButtonView(
         val dt = if (lastDrawnAt == 0L) 0.0 else (now - lastDrawnAt) / 1000.0
         lastDrawnAt = now
         seconds += dt
-        if (mode == ButtonMode.CLEANING) smoothRipple() else smoothBands()
+        if (mode == ButtonMode.RECORDING) smoothBands()
         invalidate()
         postFrame()
     }
 
-    private fun smoothRipple() {
-        var i = 0
-        while (i < BARS) {
-            smoother.update(i, cleaningRipple(seconds, i))
-            i++
-        }
-    }
-
     private fun smoothBands() {
         val latest = bands()
-        var i = 0
-        while (i < BARS) {
+        for (i in 0 until BARS) {
             val dbfs = if (latest != null && latest.size == Spectrum.BANDS) latest[i] else Spectrum.DBFS_FLOOR
             smoother.update(i, WaveLevel.target(dbfs))
-            i++
         }
     }
 
     private fun postFrame() {
         if (scheduled || !animates() || !isAttachedToWindow) return
         scheduled = true
-        postOnAnimationDelayed(frame, MIN_FRAME_MS)
+        postOnAnimationDelayed(frame, if (mode == ButtonMode.CLEANING) SPIN_FRAME_MS else LEVEL_FRAME_MS)
     }
 
     private fun stopFrames() {
         scheduled = false
         lastDrawnAt = 0L
         seconds = 0.0
-        smoother.reset()
+        if (live) smoother.reset()
         removeCallbacks(frame)
     }
 
-    private fun ensureClip() {
-        if (clipW == width && clipH == height) return
-        clip.rewind()
-        clip.addOval(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
-        clipW = width
-        clipH = height
-    }
-
     private companion object {
-        const val MIN_FRAME_MS = 66L
+        const val LEVEL_FRAME_MS = 66L
+        const val SPIN_FRAME_MS = 33L
+        const val TURN_DEGREES_PER_S = 360.0
         const val BARS = 7
         const val BAR_WIDTH = 0.07f
         const val BAR_GAP = 0.045f
         const val BAR_HALF = 0.42f
-        val RECORDING_COLOR: Int = Color.argb(230, 255, 255, 255)
+
+        /** The resting glyph's six lines, as x, top and bottom in a box of this side. */
+        const val GLYPH = 24f
+        val WAVE = listOf(
+            Triple(2f, 10f, 13f), Triple(6f, 6f, 17f), Triple(10f, 3f, 21f), Triple(14f, 8f, 15f), Triple(18f, 5f, 18f), Triple(22f, 10f, 13f),
+        )
     }
 }

@@ -6,7 +6,6 @@ import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -37,10 +36,7 @@ class Overlay(
     private val styleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in ButtonStyle.KEYS) {
             style = ButtonStyle.load(prefs)
-            view?.let {
-                it.setArcColor(arcColor())
-                it.background = oval(style.color(mode))
-            }
+            view?.style = style
             onPlacementChanged()
         } else if (key == KEY_HIDDEN) {
             onPlacementChanged()
@@ -87,6 +83,7 @@ class Overlay(
             zones?.let { windowManager.updateViewLayout(it, zoneParams()) }
             windowManager.updateViewLayout(current, params)
         }
+        view?.overMicrophone = dragged == null && style.placement == ButtonPlacement.OVER_MIC
     }
 
     fun setMode(next: ButtonMode) {
@@ -96,8 +93,6 @@ class Overlay(
         else params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         view?.let {
             it.setMode(mode)
-            it.setArcColor(arcColor())
-            it.background = oval(style.color(mode))
             windowManager.updateViewLayout(it, params)
         }
     }
@@ -153,18 +148,21 @@ class Overlay(
         hideZones()
         when (zone) {
             DropZone.RESET -> prefs.edit().remove(KEY_X).remove(KEY_Y).apply()
-            DropZone.HIDE -> prefs.edit().remove(KEY_X).remove(KEY_Y).putBoolean(KEY_HIDDEN, true).apply()
+            DropZone.HIDE -> prefs.edit().remove(KEY_X).remove(KEY_Y).putBoolean(KEY_HIDDEN, true)
+                .putLong(KEY_HIDDEN_AT, System.currentTimeMillis()).apply()
             null -> prefs.edit().putInt(KEY_X, params.x).putInt(KEY_Y, params.y).apply()
         }
         if (zone == DropZone.RESET) onPlacementChanged()
     }
 
-    private fun arcColor() = style.recordingRgb or (0xFF shl 24)
+    private fun tapped() {
+        if (mode != ButtonMode.FAILED) onTap()
+    }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun createView(): WaveButtonView = WaveButtonView(context, bands, mode).apply {
-        setArcColor(arcColor())
-        background = oval(style.color(mode))
+    private fun createView(): WaveButtonView = WaveButtonView(context, bands, mode, style).apply {
+        // The touch listener takes every touch, so this is only reached by a screen reader's activation.
+        setOnClickListener { tapped() }
         val slop = ViewConfiguration.get(context).scaledTouchSlop
         var downX = 0f
         var downY = 0f
@@ -179,13 +177,14 @@ class Overlay(
                     startX = params.x
                     startY = params.y
                     dragging = false
-                    v.background = oval(style.color(mode, pressed = true))
+                    held = true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downX
                     val dy = event.rawY - downY
                     if (!dragging && hypot(dx, dy) > slop) {
                         dragging = true
+                        overMicrophone = false
                         showZones()
                     }
                     if (dragging) {
@@ -196,19 +195,17 @@ class Overlay(
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    v.background = oval(style.color(mode))
-                    if (dragging) drop(zoneAt(event)) else if (mode != ButtonMode.FAILED) onTap()
+                    held = false
+                    if (dragging) drop(zoneAt(event)) else tapped()
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    v.background = oval(style.color(mode))
+                    held = false
                     if (dragging) drop(null)
                 }
             }
             true
         }
     }
-
-    private fun oval(color: Int) = buttonDrawable(color, density)
 
     private fun overlayParams(flags: Int) = WindowManager.LayoutParams(
         0, 0,
@@ -223,24 +220,22 @@ class Overlay(
     }
 
     companion object {
-        /** The button's look, shared with the preview in the app. */
-        fun buttonDrawable(color: Int, density: Float) = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-            setStroke((1.5f * density).toInt(), (color and 0xFFFFFF) or (0xCC shl 24))
-        }
-
         private const val PREFS = ButtonStyle.PREFS
         private const val KEY_X = "dragged_x"
         private const val KEY_Y = "dragged_y"
         private const val KEY_HIDDEN = "hidden"
+        private const val KEY_HIDDEN_AT = "hidden_at_ms"
         private const val ZONE_HEIGHT_DP = 112
 
         fun isHidden(context: Context): Boolean =
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_HIDDEN, false)
 
+        /** When the button was dropped on Hide, or null when it is not hidden or was hidden before this was kept. */
+        fun hiddenAtMs(context: Context): Long? =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_HIDDEN_AT, 0).takeIf { it > 0 && isHidden(context) }
+
         fun unhide(context: Context) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_HIDDEN).apply()
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_HIDDEN).remove(KEY_HIDDEN_AT).apply()
         }
     }
 }

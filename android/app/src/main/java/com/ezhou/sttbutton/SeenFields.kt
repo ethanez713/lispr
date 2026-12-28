@@ -2,7 +2,6 @@ package com.ezhou.sttbutton
 
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.File
 import java.util.Locale
 
 /**
@@ -25,23 +24,22 @@ data class SeenField(
  * not JSON, or was written before the field keys, is skipped. A null view id is kept.
  */
 object SeenFields {
-    fun read(file: File): List<SeenField> =
-        fromLines(EditLog.recentLines(file))
-
     fun fromLines(lines: List<String>): List<SeenField> {
         val found = LinkedHashMap<Pair<String, String?>, SeenField>()
-        for (line in lines) {
-            val field = parse(line) ?: continue
-            val key = field.pkg to field.viewId
-            found.remove(key)
-            found[key] = field
-        }
+        for (line in lines) parse(line)?.let { note(it, found) }
         return found.values.toList()
     }
 
-    private fun parse(line: String): SeenField? {
+    /** Puts [field] last in [found], in place of what was seen of it before. */
+    fun note(field: SeenField, found: LinkedHashMap<Pair<String, String?>, SeenField>) {
+        val key = field.pkg to field.viewId
+        found.remove(key)
+        found[key] = field
+    }
+
+    fun parse(line: String): SeenField? {
         val trimmed = line.trim()
-        if (trimmed.isEmpty()) return null
+        if (trimmed.isEmpty() || "\"insert\"" !in trimmed) return null
         val obj = try {
             JSONObject(trimmed)
         } catch (_: JSONException) {

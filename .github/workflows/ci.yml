@@ -42,7 +42,7 @@ jobs:
         run: android/fetch_native.sh
       - name: Unit tests, lint and native build
         working-directory: android
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug compileSampleKotlin
 
   desktop:
     runs-on: windows-latest

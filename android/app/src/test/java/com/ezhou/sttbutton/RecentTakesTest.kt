@@ -3,7 +3,6 @@ package com.ezhou.sttbutton
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.nio.file.Files
 import java.time.Instant
 
 class RecentTakesTest {
@@ -34,7 +33,7 @@ class RecentTakesTest {
     }
 
     @Test
-    fun given_more_than_ten_when_read_then_the_newest_ten_come_first_by_time() {
+    fun given_lines_out_of_order_when_read_then_every_take_comes_newest_first() {
         val minutes = listOf(3, 1, 11, 0, 7, 2, 10, 4, 8, 5, 9, 6)
         val lines = mutableListOf(clip(30, "copied"))
         lines += minutes.map { insert(it, "text $it") }
@@ -44,26 +43,24 @@ class RecentTakesTest {
         val takes = RecentTakes.fromLines(lines)
 
         assertEquals(
-            listOf("copied", "text 11", "text 10", "text 9", "text 8", "text 7", "text 6", "text 5", "text 4 again", "text 4"),
+            listOf("copied", "text 11", "text 10", "text 9", "text 8", "text 7", "text 6", "text 5", "text 4 again", "text 4", "text 3", "text 2", "text 1", "text 0"),
             takes.map { it.text },
         )
-        assertEquals(10, RecentTakes.LIMIT)
         assertEquals("app.clip", takes[0].pkg)
     }
 
     @Test
-    fun given_no_log_file_when_read_then_the_list_is_empty() {
-        val missing = Files.createTempDirectory("recent-takes").resolve("edits.jsonl").toFile()
+    fun given_how_a_take_ended_when_read_then_its_outcome_length_and_styling_are_kept() {
+        val at = "\"ts\":\"2026-10-05T12:00:00Z\",\"pkg\":\"app\""
+        fun outcome(line: String) = RecentTakes.parse(line)?.outcome
 
-        assertEquals(emptyList<RecentTake>(), RecentTakes.read(missing))
-    }
-
-    @Test
-    fun given_a_log_file_when_read_then_its_lines_are_the_list() {
-        val file = Files.createTempDirectory("recent-takes").resolve("edits.jsonl").toFile()
-        file.writeText(insert(1, "from disk") + "\n" + "{not json\n")
-
-        assertEquals(listOf("from disk"), RecentTakes.read(file).map { it.text })
+        val whole = RecentTakes.parse("""{"event":"insert",$at,"cleaned":"a b","audio_ms":4200,"copied":false,"style":{"styling":"casual"}}""")!!
+        assertEquals(TakeOutcome.INSERTED, whole.outcome)
+        assertEquals(4200L, whole.audioMs)
+        assertEquals("casual", whole.styling)
+        assertEquals(TakeOutcome.UNCONFIRMED, outcome("""{"event":"insert",$at,"cleaned":"a","copied":true}"""))
+        assertEquals(TakeOutcome.COPIED, outcome("""{"event":"clipboard",$at,"text":"a"}"""))
+        assertEquals(TakeOutcome.LOST, outcome("""{"event":"clipboard",$at,"text":"a","copied":false}"""))
     }
 
     private fun insert(minute: Int, cleaned: String) =

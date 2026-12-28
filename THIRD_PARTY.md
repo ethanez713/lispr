@@ -10,6 +10,10 @@ The MIT license in `LICENSE` covers this project's own code. The code and weight
 
 **Prebuilt native libraries, not committed.** `android/fetch_native.sh` downloads the sherpa-onnx v1.13.8 Android archive and unpacks `libsherpa-onnx-jni.so` (Apache-2.0, sherpa-onnx) and `libonnxruntime.so` (MIT, ONNX Runtime) into `android/app/src/main/jniLibs/`, which git ignores.
 
+**Manrope.** `android/app/src/main/res/font/manrope.ttf`, the variable font from Google Fonts, SIL Open Font License 1.1, Copyright 2018 The Manrope Project Authors. The license text is `licenses/manrope-OFL.txt`.
+
+**Lucide icons.** The outlines in `android/app/src/main/res/drawable/ic_*.xml`, except the launcher icon, are drawn from [Lucide](https://github.com/lucide-icons/lucide), ISC, with some from Feather, MIT. The license text is `licenses/lucide-LICENSE.txt`.
+
 ## Models
 
 `config/pipeline.json` selects `unified` for recognition, `fc-stream480` for the live preview, and `s1-mini` for cleanup. The other three entries are the host comparison set.
@@ -23,4 +27,4 @@ The MIT license in `LICENSE` covers this project's own code. The code and weight
 | `s1-mini` | S1-mini by Superwhisper, Q4_K_M GGUF | Apache-2.0. Wherever the weights are used they stay "S1-mini" by "Superwhisper", capitalization included, with the Apache `LICENSE` and `NOTICE` retained. |
 | `qwen3.5-2b` | Qwen3.5-2B by Qwen, Q4_K_M GGUF from `unsloth/Qwen3.5-2B-GGUF` | Apache-2.0. |
 
-The about screen in the app repeats the notice for the three models the phone runs.
+Setup, Licences in the app repeats the notices for what the phone runs.
