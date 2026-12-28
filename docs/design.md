@@ -189,7 +189,7 @@ Text left on the clipboard also posts a notification on a channel of its own (`C
 
 ### Take bar
 
-The bar says what the take is doing: waiting for the microphone, recording (levels, time recorded and Done), or writing. It closes when the text lands. It stays up for 6 s, or longer where Android's accessibility timeout asks for more, only when the text did not simply land: copied instead, the microphone refused or taken, or nothing written. It then carries the one action that helps (`BarNotice`).
+The bar says what the take is doing: waiting for the microphone, recording (levels, time recorded and Done), or writing. The levels stream from right to left with the display's refresh, placed by elapsed time rather than by reading, because a row that jumps a place per reading looks choppy; with the system's animations off they step. It closes when the text lands. It stays up for 6 s, or longer where Android's accessibility timeout asks for more, only when the text did not simply land: copied instead, the microphone refused or taken, or nothing written. It then carries the one action that helps (`BarNotice`).
 
 The bar is a `TYPE_ACCESSIBILITY_OVERLAY` with `FLAG_NOT_FOCUSABLE` and `FLAG_NOT_TOUCH_MODAL`, so the field keeps the caret and the keyboard keeps its taps. It sits on the keyboard's top edge, or at the foot of the screen when a notice outlives the keyboard. It steps up over what the user is looking at or reaching for (`BarPlacement`): a small field such as a chat box, the caret's line in a large one, and a dragged button.
 

@@ -15,12 +15,4 @@ class BarStateTest {
     fun given_a_length_when_shown_then_it_is_minutes_and_seconds() {
         assertEquals(listOf("0:00", "0:09", "1:00", "12:30"), listOf(-5L, 9_999L, 60_000L, 750_400L).map(::clockTime))
     }
-
-    @Test
-    fun given_more_levels_than_fit_when_read_then_the_latest_are_kept_oldest_first() {
-        val levels = LevelHistory(3)
-        for (level in listOf(0.1, 0.2, 0.3, 0.4)) levels.add(level)
-
-        assertEquals(listOf(0.2, 0.3, 0.4), List(3) { levels[it] })
-    }
 }

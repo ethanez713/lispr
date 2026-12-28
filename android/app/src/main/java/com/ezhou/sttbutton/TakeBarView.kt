@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.animation.AnimationUtils
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -26,7 +27,6 @@ class TakeBarView(
     private var state: BarState? = null
     private var clock: TextView? = null
     private var scheduled = false
-    private var sampledAt = 0L
     private val frame = Runnable { onFrame() }
 
     init {
@@ -171,7 +171,7 @@ class TakeBarView(
     private fun postFrame() {
         if (scheduled || !isAttachedToWindow || !animates()) return
         scheduled = true
-        postOnAnimationDelayed(frame, FRAME_MS)
+        if (state == BarState.Recording && ValueAnimator.areAnimatorsEnabled()) postOnAnimation(frame) else postOnAnimationDelayed(frame, FRAME_MS)
     }
 
     private fun onFrame() {
@@ -179,12 +179,7 @@ class TakeBarView(
         when (state) {
             BarState.Starting -> if (bands() != null) show(BarState.Recording)
             BarState.Recording -> {
-                val now = SystemClock.uptimeMillis()
-                if (now - sampledAt >= SAMPLE_MS) {
-                    sampledAt = now
-                    levels.history.add(LevelHistory.levelOf(bands()))
-                    levels.invalidate()
-                }
+                levels.scroll(AnimationUtils.currentAnimationTimeMillis()) { LevelHistory.levelOf(bands()) }
                 clockTime(recordedMs()).let { if (clock?.text != it) clock?.text = it }
             }
             is BarState.Writing -> levels.ripple()
@@ -195,7 +190,7 @@ class TakeBarView(
 
     /** A row of bars that takes what width it is given, up to the design's 42. */
     private class LevelsView(private val ui: Ui) : View(ui.context) {
-        val history = LevelHistory(COUNT)
+        val history = LevelHistory(COUNT + 1, SAMPLE_MS)
         private var rippleS: Double? = null
         private val startedAt = SystemClock.uptimeMillis()
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -212,6 +207,12 @@ class TakeBarView(
         init {
             layoutParams = LayoutParams(WRAP, ui.dp(30))
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        fun scroll(nowMs: Long, level: () -> Double) {
+            history.advance(nowMs, level)
+            if (!ValueAnimator.areAnimatorsEnabled()) history.settle()
+            invalidate()
         }
 
         fun ripple() {
@@ -232,11 +233,17 @@ class TakeBarView(
             val middle = height / 2f
             val reach = (height - paint.strokeWidth) / 2f
             val swell = rippleS
-            for (i in 0 until shown) {
+            val moved = history.progress
+            for (i in 0..shown) {
+                paint.alpha = (255 * when (i) {
+                    0 -> 1 - moved
+                    shown -> moved
+                    else -> 1f
+                }).toInt()
                 var level = history[COUNT - shown + i]
                 if (swell != null) level = level * 0.6 + cleaningRipple(swell, i)
                 val half = (reach * level.coerceIn(0.0, 1.0)).toFloat().coerceAtLeast(0.1f)
-                val x = pitch * i + pitch / 2f
+                val x = pitch * (i - moved) + pitch / 2f
                 canvas.drawLine(x, middle - half, x, middle + half, paint)
             }
         }
