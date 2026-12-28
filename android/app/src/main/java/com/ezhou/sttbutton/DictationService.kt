@@ -51,7 +51,7 @@ open class DictationService : AccessibilityService() {
         overlay = Overlay(
             this,
             onTap = { controller.onTap() },
-            onPlacementChanged = ::reconcile,
+            onPlacementChanged = ::replace,
             bands = { controller.currentBands() },
         )
         bubble = BubbleOverlay(this)
@@ -180,6 +180,12 @@ open class DictationService : AccessibilityService() {
         }
         @Suppress("DEPRECATION")
         return ImeLanguage.isEnglish(subtype.languageTag, subtype.locale)
+    }
+
+    /** The microphone has not moved, so without the reset its last reading would leave the button where it is. */
+    private fun replace() {
+        placement.reset()
+        reconcile()
     }
 
     private fun reconcile() {
