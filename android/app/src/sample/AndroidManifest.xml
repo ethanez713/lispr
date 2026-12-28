@@ -23,6 +23,12 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <activity
+            android:name=".SampleFields"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
         <!-- The adb shell holds DUMP and installed apps cannot, so only adb reaches it. -->
         <receiver
             android:name=".SampleStates"
