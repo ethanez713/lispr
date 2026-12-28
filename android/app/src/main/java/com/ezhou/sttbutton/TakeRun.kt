@@ -15,7 +15,7 @@ internal class PlannedText(val field: AccessibilityNodeInfo?, val fieldText: Str
 /** What one take holds from its tap to its release. */
 internal class TakeRun(
     val take: Take, val tapField: TapField, val models: Models, val engine: TakeEngine, val driver: TakeDriver,
-    val recorder: Capture, val cost: TakeCost, val sampler: CostSampler, val bubbleText: BubbleText,
+    val recorder: Capture, val cost: TakeCost, val sampler: CostSampler, val previewText: PreviewText,
     val preview: PreviewRecognizer, val level: AudioLevel, val executor: ExecutorService,
     /** The field the take was started in. Text goes to the focused field, or to this one when nothing is. */
     val field: AccessibilityNodeInfo?,

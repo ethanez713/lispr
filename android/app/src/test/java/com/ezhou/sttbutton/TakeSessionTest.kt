@@ -32,10 +32,7 @@ class TakeSessionTest {
     fun given_a_tap_stop_result_when_run_then_the_effects_come_in_order_and_the_text_is_inserted_once() {
         val s = session()
         val opening = s.open()
-        assertEquals(
-            listOf(TakeEffect.StartTake, TakeEffect.ShowBubble),
-            opening.filter { it === TakeEffect.StartTake || it === TakeEffect.ShowBubble },
-        )
+        assertEquals(TakeEffect.StartTake, opening.first())
         assertEquals(ButtonMode.RECORDING, s.buttonMode)
         assertTrue(opening.contains(TakeEffect.Schedule(capMs, TakeEvent.Cap(0))))
 
@@ -75,14 +72,14 @@ class TakeSessionTest {
     }
 
     @Test
-    fun given_a_keyboard_stop_trigger_when_it_arrives_then_the_bubble_is_hidden_with_it() {
+    fun given_a_keyboard_stop_trigger_when_it_arrives_then_the_recorder_stops_with_it() {
         val s = session()
         s.open()
 
         val effects = s.stopByKeepingTheButtonHidden()
 
         assertEquals("keyboard", s.stopTrigger)
-        assertTrue(effects.contains(TakeEffect.HideBubble))
+        assertTrue(effects.contains(TakeEffect.StopRecorder))
     }
 
     @Test
@@ -215,15 +212,14 @@ class TakeSessionTest {
     }
 
     @Test
-    fun given_a_keyboard_stop_when_tapped_while_cleaning_then_the_bubble_returns_with_the_recording() {
+    fun given_a_keyboard_stop_when_tapped_while_cleaning_then_the_recording_goes_on() {
         val s = session()
         s.open()
-        val stopping = s.stopByKeepingTheButtonHidden()
-        assertTrue(stopping.contains(TakeEffect.HideBubble))
+        s.stopByKeepingTheButtonHidden()
 
         val resuming = s.on(TakeEvent.Tap(true))
 
-        assertTrue(resuming.contains(TakeEffect.ShowBubble))
+        assertTrue(resuming.contains(TakeEffect.StartRecorder))
         assertEquals(ButtonMode.RECORDING, s.buttonMode)
     }
 
@@ -268,10 +264,10 @@ class TakeSessionTest {
 
         now = 100
         val hidden = s.on(TakeEvent.ButtonShown(false))
-        assertEquals(listOf(TakeEffect.HideBubble, TakeEffect.Schedule(700, TakeEvent.HiddenCheckDue(1))), hidden)
+        assertEquals(listOf(TakeEffect.Schedule(700, TakeEvent.HiddenCheckDue(1))), hidden)
         now = 500
         val shown = s.on(TakeEvent.ButtonShown(true))
-        assertEquals(listOf(TakeEffect.ShowBubble), shown)
+        assertEquals(emptyList<TakeEffect>(), shown)
         assertEquals(emptyList<TakeEffect>(), s.on(TakeEvent.HiddenCheckDue(1)))
         assertEquals(ButtonMode.RECORDING, s.buttonMode)
     }
@@ -357,71 +353,6 @@ class TakeSessionTest {
 
         assertEquals(listOf(TakeEffect.LogDiscard(DiscardReason.ERROR, null)), effects.of(TakeEffect.LogDiscard::class.java))
         assertTrue(effects.contains(TakeEffect.ParkModels))
-    }
-
-    @Test
-    fun given_a_field_take_when_it_opens_and_resumes_then_the_bubble_stays_hidden() {
-        val s = session()
-        s.on(TakeEvent.Tap(true))
-        s.on(TakeEvent.FieldTake)
-
-        val opening = s.on(TakeEvent.RecorderStarted)
-        assertFalse(opening.contains(TakeEffect.ShowBubble))
-        s.on(TakeEvent.Tap(true))
-        val resuming = s.on(TakeEvent.Tap(true))
-
-        assertFalse(resuming.contains(TakeEffect.ShowBubble))
-        assertEquals(ButtonMode.RECORDING, s.buttonMode)
-        s.on(TakeEvent.ButtonShown(false))
-        assertFalse(s.on(TakeEvent.ButtonShown(true)).contains(TakeEffect.ShowBubble))
-    }
-
-    @Test
-    fun given_a_field_take_when_writes_are_held_then_the_bubble_shows_until_they_are_not() {
-        val s = session()
-        s.on(TakeEvent.Tap(true))
-        s.on(TakeEvent.FieldTake)
-        s.on(TakeEvent.RecorderStarted)
-
-        val held = s.on(TakeEvent.WritesHeld(true))
-        val released = s.on(TakeEvent.WritesHeld(false))
-
-        assertTrue(held.contains(TakeEffect.ShowBubble))
-        assertTrue(released.contains(TakeEffect.HideBubble))
-    }
-
-    @Test
-    fun given_a_field_take_whose_button_is_hidden_when_writes_are_held_then_the_bubble_stays_hidden() {
-        val s = session()
-        s.on(TakeEvent.Tap(true))
-        s.on(TakeEvent.FieldTake)
-        s.on(TakeEvent.RecorderStarted)
-        s.on(TakeEvent.ButtonShown(false))
-
-        assertFalse(s.on(TakeEvent.WritesHeld(true)).contains(TakeEffect.ShowBubble))
-        assertTrue(s.on(TakeEvent.ButtonShown(true)).contains(TakeEffect.ShowBubble))
-    }
-
-    @Test
-    fun given_a_field_take_whose_field_went_away_when_it_resumes_then_the_bubble_shows_what_it_hears() {
-        val s = session()
-        s.on(TakeEvent.Tap(true))
-        s.on(TakeEvent.FieldTake)
-        s.on(TakeEvent.RecorderStarted)
-        s.on(TakeEvent.FieldGone)
-
-        assertTrue(s.on(TakeEvent.Tap(true)).contains(TakeEffect.ShowBubble))
-    }
-
-    @Test
-    fun given_writes_held_on_a_take_that_is_not_in_a_field_when_the_bubble_is_hidden_then_it_stays_hidden() {
-        val s = session()
-        s.open()
-        s.on(TakeEvent.ButtonShown(false))
-
-        val held = s.on(TakeEvent.WritesHeld(true))
-
-        assertFalse(held.contains(TakeEffect.ShowBubble))
     }
 
     @Test

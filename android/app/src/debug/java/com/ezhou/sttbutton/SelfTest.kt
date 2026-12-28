@@ -71,7 +71,7 @@ class SelfTest : Service() {
         }
     }
 
-    private class TakeRun(val result: LiveResult, val inserted: String, val stopToInsertMs: Long, val firstPreviewMs: Long, val shown: BubbleContent)
+    private class TakeRun(val result: LiveResult, val inserted: String, val stopToInsertMs: Long, val firstPreviewMs: Long, val previewLeft: String)
 
     /**
      * Plays [audio] into a take at [speed] times real time and returns what it would insert into a field
@@ -81,14 +81,13 @@ class SelfTest : Service() {
     private fun runTake(
         models: Models, cfg: PipelineConfig, audio: ShortArray, speed: Int, policy: String = "chunk", seed: String = "",
     ): TakeRun {
-        val bubble = BubbleText()
+        val previewText = PreviewText()
         val slicer = if (policy == "whole") Slicer.fromConfigForField(cfg) else Slicer.fromConfig(cfg)
         val chosen = if (policy == "whole") WholePolicy(cfg) else ChunkPolicy(cfg)
         val engine = TakeEngine(BufferDocument(seed), slicer, models.recognizer, models.cleaner(), chosen, cfg, jobs = { r ->
             Log.i(TAG, "selftest job ${r.kind} ${r.moment} ${r.outcome} ms=${r.ms} in=${r.input?.length} out=${r.output?.length}")
         }, prepareCleaner = models::prepareCleaner, settles = policy == "whole")
-        engine.onText = bubble::region
-        engine.onCovered = bubble::covered
+        engine.onCovered = previewText::covered
         val executor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
             Thread {
                 val allowed = File("/proc/thread-self/status").readLines().first { it.startsWith("Cpus_allowed_list") }.substringAfter(':').trim()
@@ -104,7 +103,7 @@ class SelfTest : Service() {
         var firstPreviewMs = -1L
         val preview = PreviewRecognizer(models::awaitPreview, { words ->
             if (firstPreviewMs < 0 && words.isNotEmpty()) firstPreviewMs = SystemClock.elapsedRealtime() - feedStarted
-            bubble.preview(words)
+            previewText.preview(words)
         })
         driver.start()
         thread(isDaemon = true, name = "selftest-watchdog") {
@@ -129,7 +128,7 @@ class SelfTest : Service() {
         failure?.let { throw it }
         val finished = checkNotNull(result)
         val inserted = if (seed.isEmpty()) Pipeline.casual(finished.cleaned, cfg) else finished.cleaned
-        return TakeRun(finished, inserted, stopToInsert, firstPreviewMs, bubble.text())
+        return TakeRun(finished, inserted, stopToInsert, firstPreviewMs, previewText.text())
     }
 
     private fun take(context: Context, name: String, speed: Int) {
@@ -141,8 +140,7 @@ class SelfTest : Service() {
         val run = runTake(models, cfg, audio, speed)
         val result = run.result
         models.close()
-        Log.i(TAG, "selftest bubble $name first_preview_ms=${run.firstPreviewMs} settled_words=${Pipeline.wordCount(run.shown.settled)} " +
-            "preview_words=${Pipeline.wordCount(run.shown.preview)}")
+        Log.i(TAG, "selftest preview $name first_preview_ms=${run.firstPreviewMs} words_left=${Pipeline.wordCount(run.previewLeft)}")
         File(dir, "$name.take.txt").writeText(run.inserted + "\n")
         Log.i(TAG, "selftest take $name mode=${result.cleanMode} chunks=${result.chunks} audio_ms=${result.audioMs} " +
             "cue=${result.cue} context=${result.contextDecodes}/${result.contextFallbacks} text=${run.inserted}")

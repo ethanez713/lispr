@@ -2,24 +2,17 @@ package com.ezhou.sttbutton
 
 class PreviewWord(val text: String, val startS: Double)
 
-class BubbleContent(val settled: String, val preview: String)
-
 /**
- * The preview bubble's text: the take's region as the engine last wrote it, then the streaming model's
- * words for the audio no decode has covered. The engine and the preview thread both feed it; [onChange]
- * runs on the feeding thread.
+ * The streaming model's words for the audio no decode has covered, which a take written into its field shows
+ * after its settled text. The engine and the preview thread both feed it; [onChange] runs on the feeding thread.
  */
-class BubbleText {
+class PreviewText {
     @Volatile var onChange: (() -> Unit)? = null
     private var hypothesis = emptyList<PreviewWord>()
-    private var region = ""
     private var coveredS = 0.0
     private var heard = ""
 
     fun preview(words: List<PreviewWord>) = update { hypothesis = words }
-
-    /** The text of the take's region, which is the text the stop will insert. */
-    fun region(text: String) = update { region = text }
 
     /** Decodes have covered the audio up to [endS]; [raw] is the text they heard. */
     fun covered(endS: Double, raw: String) = update {
@@ -28,10 +21,7 @@ class BubbleText {
     }
 
     @Synchronized
-    fun text(): BubbleContent {
-        val uncovered = hypothesis.filter { it.startS >= coveredS }.joinToString(" ") { it.text }
-        return BubbleContent(region, Pipeline.dropOverlap(heard, uncovered))
-    }
+    fun text(): String = Pipeline.dropOverlap(heard, hypothesis.filter { it.startS >= coveredS }.joinToString(" ") { it.text })
 
     private fun update(change: () -> Unit) {
         synchronized(this) { change() }

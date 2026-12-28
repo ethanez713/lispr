@@ -25,6 +25,4 @@
     <color name="bar_done_text">#B81D31</color>
     <color name="bar_red_text">#FF8593</color>
     <color name="bar_copied">#FFC46B</color>
-    <color name="bubble">#202124</color>
-    <color name="bubble_preview">#A9ADB3</color>
 </resources>

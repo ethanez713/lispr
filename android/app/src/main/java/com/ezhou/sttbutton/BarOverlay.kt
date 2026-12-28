@@ -20,7 +20,6 @@ class BarOverlay(
     private val bands: () -> DoubleArray?,
     private val recordedMs: () -> Long,
     private val onAction: (BarAction) -> Unit,
-    private val onMoved: () -> Unit,
 ) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val density = context.resources.displayMetrics.density
@@ -30,9 +29,6 @@ class BarOverlay(
     private var placed: Rect? = null
     private var keyboard: Rect? = null
     private var obstacles = emptyList<Bounds>()
-
-    /** The bar's top edge on the screen, or null while it is not up. */
-    val top: Int? get() = placed?.top
 
     fun show(state: BarState) {
         handler.removeCallbacks(expire)
@@ -47,7 +43,6 @@ class BarOverlay(
             view = created
             placed = spot
             windowManager.addView(created, paramsFor(spot))
-            onMoved()
         }
         if (state is BarState.Ended) handler.postDelayed(expire, noticeMs())
     }
@@ -58,7 +53,6 @@ class BarOverlay(
         view = null
         placed = null
         obstacles = emptyList()
-        onMoved()
     }
 
     /** [bounds] is the keyboard's window, or null once there is none. */
@@ -93,7 +87,6 @@ class BarOverlay(
         if (spot == placed) return
         placed = spot
         windowManager.updateViewLayout(current, paramsFor(spot))
-        onMoved()
     }
 
     private fun spotFor(bar: TakeBarView): Rect {

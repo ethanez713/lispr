@@ -48,10 +48,6 @@ class TakeDriver(
     private var settled: (() -> Unit)? = null
     private var waiting: Pair<Job, Result<JobResult>>? = null
     private var heldSince = 0L
-    private var writesHeldNoted: Boolean? = null
-
-    /** Main thread, when [TakeEngine.writesHeld] changes. */
-    var onWritesHeld: ((Boolean) -> Unit)? = null
 
     /** Results that waited for the user's typing, and the longest wait. */
     var heldWrites = 0
@@ -63,7 +59,6 @@ class TakeDriver(
             if (ended) return
             onTick()
             engine.flushProvisional()
-            noteWritesHeld()
             pump()
             main.postDelayed(this, tickMs)
         }
@@ -134,18 +129,10 @@ class TakeDriver(
         pump()
     }
 
-    private fun noteWritesHeld() {
-        val held = engine.writesHeld()
-        if (held == writesHeldNoted) return
-        writesHeldNoted = held
-        onWritesHeld?.invoke(held)
-    }
-
     private fun pump() {
         if (ended || running) return
         try {
             engine.flushProvisional()
-            noteWritesHeld()
             waiting?.let { (job, outcome) ->
                 if (engine.writesHeld()) {
                     if (heldSince == 0L) heldSince = main.nowMs()

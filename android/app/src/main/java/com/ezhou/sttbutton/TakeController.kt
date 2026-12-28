@@ -19,7 +19,6 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 /**
@@ -30,7 +29,6 @@ import kotlin.concurrent.thread
 class TakeController(
     private val service: DictationService,
     private val overlay: Overlay,
-    private val bubble: BubbleOverlay,
     private val bar: BarOverlay,
 ) {
     private val tag = DictationService.TAG
@@ -55,7 +53,6 @@ class TakeController(
     private var tapField = TapField(
         Category.DEFAULT, cfg.styles.getValue(Category.DEFAULT), StyleSource.DEFAULT, null, null, null, null,
     )
-    private val bubbleQueued = AtomicBoolean(false)
     private var tracker: FieldTracker? = null
 
     /** Accessibility events this process has handled, so the log shows the traffic between takes. */
@@ -135,12 +132,7 @@ class TakeController(
 
     /** Called with every placement: a take records only while its button is on screen. */
     fun onButtonShown(shown: Boolean) {
-        val current = open
-        if (current == null) {
-            if (!shown) bubble.hide()
-            return
-        }
-        dispatch(current, TakeEvent.ButtonShown(shown))
+        open?.let { dispatch(it, TakeEvent.ButtonShown(shown)) }
     }
 
     /** The keyboard setting changed to a language other than English. */
@@ -239,11 +231,6 @@ class TakeController(
                 postProvisional(it)
             }
             TakeEffect.CancelCleaner -> run?.models?.cleaner()?.cancel()
-            TakeEffect.ShowBubble -> {
-                bubble.show()
-                scheduleBubble()
-            }
-            TakeEffect.HideBubble -> bubble.hide()
             // A failure's flash can outlast the take that follows it from the bar's Retry.
             is TakeEffect.SetButton -> if (current === session) overlay.setMode(effect.mode)
             TakeEffect.Recheck -> service.recheck()
@@ -273,7 +260,7 @@ class TakeController(
             "proc_events" to eventsSeen,
             "media_active" to mediaActive, "media_focus" to mediaFocus)
         val models = warm ?: Models.forFiles(service.filesDir, cfg)
-        val bubbleText = BubbleText().apply { onChange = ::scheduleBubble }
+        val previewText = PreviewText().apply { onChange = ::showPreview }
         val taken = sessionSnapshot().field()
         val port = A11yEditorPort({ service.inputMethod?.currentInputConnection }, { sessionSnapshot().stillIn(taken) })
         val fieldDoc = FieldDocument(port) { SystemClock.uptimeMillis() }
@@ -286,11 +273,9 @@ class TakeController(
             jobs = { log.job(take.id, it) }, prepareCleaner = models::prepareCleaner,
             nowMs = SystemClock::elapsedRealtime, multiLine = tapField.multiLine ?: true,
         ).also {
-            it.onText = if (fieldDoc != null) null else bubbleText::region
-            it.onCovered = bubbleText::covered
+            it.onCovered = previewText::covered
             it.onDetached = {
                 runs[current]?.detached = true
-                it.onText = bubbleText::region
                 dispatch(current, TakeEvent.FieldGone)
             }
             it.onSent = { dispatch(current, TakeEvent.FieldSent) }
@@ -310,9 +295,8 @@ class TakeController(
                 }
             },
         )
-        driver.onWritesHeld = { held -> dispatch(current, TakeEvent.WritesHeld(held)) }
         models.onCleanerLoaded = driver::wake
-        val preview = PreviewRecognizer(models::awaitPreview, bubbleText::preview)
+        val preview = PreviewRecognizer(models::awaitPreview, previewText::preview)
         val pcm = File(takesDir, "${take.id}.pcm")
         val level = AudioLevel()
         val recorder = service.capture(pcm, onFailure = { e ->
@@ -323,11 +307,12 @@ class TakeController(
             val slices = slicer.feed(samples, length)
             engine.onAudio()
             if (slices.isNotEmpty()) driver.wake()
-            preview.offer(samples, length, slicer.paused)
+            // Preview words have nowhere to go but the field.
+            if (fieldDoc != null) preview.offer(samples, length, slicer.paused)
         }
         val cost = TakeCost(AndroidCostProbe(service)).also { it.start() }
         val run = TakeRun(
-            take, tapField, models, engine, driver, recorder, cost, CostSampler(cost), bubbleText, preview, level, executor,
+            take, tapField, models, engine, driver, recorder, cost, CostSampler(cost), previewText, preview, level, executor,
             field, fieldDoc, taken, fieldRead, textBefore = fieldDoc?.read()?.text.orEmpty(),
         )
         runs[current] = run
@@ -342,7 +327,6 @@ class TakeController(
         holdMicrophone()
         pruneTakeAudio(pcm.name)
         Log.i(tag, "take start pkg=${take.pkg}")
-        if (fieldDoc != null) dispatch(current, TakeEvent.FieldTake)
         driver.start()
         dispatch(current, TakeEvent.RecorderStarted)
     }
@@ -538,7 +522,6 @@ class TakeController(
         run.models.onCleanerLoaded = null
         Log.i(tag, "take end state=${run.take.state} reason=${run.take.discardReason?.logName}")
         run.sampler.stop()
-        bubble.hide()
         runs.remove(current)
         media.resume()
         RecordingService.stop(service)
@@ -557,20 +540,14 @@ class TakeController(
 
     private fun targetField(run: TakeRun): AccessibilityNodeInfo? = service.focusedField() ?: run.field?.takeIf { it.refresh() }
 
-    /** Redraws the bubble from the engine's and the preview thread's latest text, at most every [BUBBLE_MS]. */
-    private fun scheduleBubble() {
+    /** Called on the engine's and the preview's threads; the field is written on the main one. */
+    private fun showPreview() {
         handler.post { open?.let { runs[it] }?.let(::postProvisional) }
-        if (!bubbleQueued.compareAndSet(false, true)) return
-        handler.postDelayed({
-            bubbleQueued.set(false)
-            open?.let { runs[it] }?.let { bubble.update(it.bubbleText.text()) }
-        }, BUBBLE_MS)
     }
 
-    /** The preview words no decode has covered. A field take writes them; the post keeps that on the main thread. */
     private fun postProvisional(run: TakeRun) {
         if (run.fieldDoc == null || run.detached) return
-        run.engine.setProvisional(run.bubbleText.text().preview)
+        run.engine.setProvisional(run.previewText.text())
     }
 
     fun onTrimMemory(level: Int) {
@@ -620,7 +597,6 @@ class TakeController(
 
     companion object {
         private const val UNKNOWN_PACKAGE = "unknown"
-        private const val BUBBLE_MS = 100L
         private const val IN_THE_WAY_MS = 400L
         private const val OFFER_SKIP_MS = 1_000L
         private const val WARM_MS = 30_000L

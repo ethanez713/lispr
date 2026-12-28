@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Maps a time in the audio the preview model was fed to the take's own time, which is later by the audio
- * dropped during pauses. The bubble compares word times with the take's slices, so they must be take times.
+ * dropped during pauses. [PreviewText] compares word times with the take's slices, so they must be take times.
  */
 class PreviewClock {
     private val breakpoints = ArrayList<Pair<Double, Double>>()
@@ -43,7 +43,7 @@ class PreviewClock {
         streamS + (breakpoints.lastOrNull { it.first <= streamS }?.second ?: 0.0)
 }
 
-/** The streaming FastConformer behind the preview bubble; [Models] keeps it loaded between takes. */
+/** The streaming FastConformer behind the live words; [Models] keeps it loaded between takes. */
 fun loadPreviewModel(modelDir: File, threads: Int = PreviewRecognizer.THREADS): OnlineRecognizer = OnlineRecognizer(
     config = OnlineRecognizerConfig(
         featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
@@ -121,7 +121,7 @@ class PreviewRecognizer(
                     val result = recognizer.getResult(stream)
                     if (result.text != shown) {
                         shown = result.text
-                        onWords(BubbleText.wordsFromTokens(result.tokens, result.timestamps).map { PreviewWord(it.text, clock.takeTimeS(it.startS)) })
+                        onWords(PreviewText.wordsFromTokens(result.tokens, result.timestamps).map { PreviewWord(it.text, clock.takeTimeS(it.startS)) })
                     }
                 }
             } finally {

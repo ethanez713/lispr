@@ -426,7 +426,7 @@ object Pipeline {
     /** Mirrors `stt_button.asr.split_at_junction`: the context's closing punctuation and the slice's words. */
     fun splitAtJunction(tokens: List<String>, times: List<Double>, junctionS: Double): Pair<String, String> {
         if (times.size != tokens.size) return "" to ""
-        val words = BubbleText.wordsFromTokens(tokens.toTypedArray(), FloatArray(times.size) { times[it].toFloat() })
+        val words = PreviewText.wordsFromTokens(tokens.toTypedArray(), FloatArray(times.size) { times[it].toFloat() })
         val context = words.filter { it.startS < junctionS }
         return trailingMark(context.lastOrNull()?.text ?: "") to words.filter { it.startS >= junctionS }.joinToString(" ") { it.text }
     }

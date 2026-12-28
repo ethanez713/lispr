@@ -22,7 +22,6 @@ import java.io.File
  */
 open class DictationService : AccessibilityService() {
     private lateinit var overlay: Overlay
-    private lateinit var bubble: BubbleOverlay
     internal lateinit var bar: BarOverlay
         private set
     private lateinit var controller: TakeController
@@ -54,15 +53,13 @@ open class DictationService : AccessibilityService() {
             onPlacementChanged = ::replace,
             bands = { controller.currentBands() },
         )
-        bubble = BubbleOverlay(this)
         bar = BarOverlay(
             this,
             bands = { controller.currentBands() },
             recordedMs = { controller.recordedMs() },
             onAction = { controller.onBarAction(it) },
-            onMoved = ::seatBubble,
         )
-        controller = TakeController(this, overlay, bubble, bar).also {
+        controller = TakeController(this, overlay, bar).also {
             it.logProcessExits()
             it.pruneLog()
         }
@@ -72,12 +69,6 @@ open class DictationService : AccessibilityService() {
         voiceKeySeen = imePrefs.getBoolean(KEY_VOICE_KEY_SEEN, false)
         english = resolveEnglish()
         reconcile()
-    }
-
-    /** The bubble sits on the bar, or where the bar would be while there is none. */
-    private fun seatBubble() {
-        val area = bar.area()
-        bubble.setSpot(area.left, area.right, bar.top?.minus((BUBBLE_GAP_DP * resources.displayMetrics.density).toInt()) ?: area.bottom)
     }
 
     internal open fun capture(file: File, onFailure: (Throwable) -> Unit, sink: (ShortArray, Int) -> Unit): Capture = Recorder(file, onFailure, sink)
@@ -212,7 +203,6 @@ open class DictationService : AccessibilityService() {
         val motion = slide.read(imeBounds.top, imeBounds.bottom, overlay.screen().bottom)
         bar.setKeyboard(imeBounds.takeIf { motion != KeyboardMotion.LEAVING })
         if (motion == KeyboardMotion.LEAVING) return removed("keyboard sliding out")
-        seatBubble()
         val field = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val fieldShape = if (field != null) {
             if (field.packageName == packageName && field.viewIdResourceName != "$packageName:id/try_field") return removed("own app")
@@ -292,7 +282,6 @@ open class DictationService : AccessibilityService() {
 
         private const val TRACE = "SttTrace"
         private const val FALLBACK_DP = 48
-        private const val BUBBLE_GAP_DP = 6
         private const val REREAD_MS = 100L
         private const val KEY_VOICE_KEY_SEEN = "voice_key_seen"
         private const val FIELD_EVENTS = AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED

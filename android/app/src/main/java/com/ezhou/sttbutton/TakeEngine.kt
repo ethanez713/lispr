@@ -120,9 +120,6 @@ class TakeEngine(
     /** False for a single-line field, where an app may read a line break as Enter, and Enter as send. */
     private val multiLine: Boolean = true,
 ) {
-    /** The region's text, after every change the take made. */
-    var onText: ((String) -> Unit)? = null
-
     /** The end of the audio, in seconds, that decoded slices cover. */
     var onCovered: ((Double, String) -> Unit)? = null
 
@@ -310,7 +307,6 @@ class TakeEngine(
         previousInline = false
         kept.clear()
         onDetached?.invoke()
-        onText?.invoke(regionText())
         detaching = false
     }
 
@@ -595,7 +591,6 @@ class TakeEngine(
         texts.clear()
         texts.addAll(head)
         if (body.isNotEmpty()) texts += body
-        onText?.invoke(regionText())
         return "applied"
     }
 
@@ -608,7 +603,6 @@ class TakeEngine(
             logAsr(job, slice, decoded, "filler", decoded.text, null)
             if (stopping) dropProvisional()
             onCovered?.invoke(slice[1].toDouble() / Slicer.SAMPLE_RATE, raw)
-            onText?.invoke(regionText())
             return
         }
         val text = readText()
@@ -661,7 +655,6 @@ class TakeEngine(
         sliceLanded = true
         if (!Pipeline.skipsCleaner(raw, cfg, style)) prepareCleaner("text")
         onCovered?.invoke(slice[1].toDouble() / Slicer.SAMPLE_RATE, raw)
-        onText?.invoke(regionText())
     }
 
     private fun logAsr(job: Job, slice: IntArray, decoded: Decoded, outcome: String, output: String?, lagMs: Long?) {
@@ -745,7 +738,6 @@ class TakeEngine(
             return
         }
         region.flightReplaced(text.length)
-        onText?.invoke(regionText())
     }
 
     /** [text] as the field takes it, before any of it is written: a line break that reaches a single-line field may already have sent it. */
@@ -766,7 +758,6 @@ class TakeEngine(
         chunks += target
         outputs += output
         region.flightReplaced(written.length)
-        onText?.invoke(regionText())
         return true
     }
 

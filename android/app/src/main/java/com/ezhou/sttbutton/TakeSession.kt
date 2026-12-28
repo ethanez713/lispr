@@ -40,11 +40,6 @@ sealed interface TakeEvent {
     /** The field was emptied in one edit that removed all of the take's text, as a chat app's send does. */
     data object FieldSent : TakeEvent
 
-    /** The take writes into its field as the words are heard, so the bubble stays hidden unless writes are held. */
-    data object FieldTake : TakeEvent
-
-    /** [held] while a write would land under the user's typing. */
-    data class WritesHeld(val held: Boolean) : TakeEvent
     data object Error : TakeEvent
     data class EngineFinished(val delivery: Delivery) : TakeEvent
 
@@ -68,8 +63,6 @@ sealed interface TakeEffect {
     /** The engine leaves the stop and keeps the same slicer, document and region. */
     data object ResumeEngine : TakeEffect
     data object CancelCleaner : TakeEffect
-    data object ShowBubble : TakeEffect
-    data object HideBubble : TakeEffect
     data class SetButton(val mode: ButtonMode) : TakeEffect
     data object Recheck : TakeEffect
     data class Insert(val trigger: String) : TakeEffect
@@ -94,11 +87,7 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
     private var phase = Phase.NEW
     private val hiddenWatch = HiddenWatch(HIDDEN_GRACE_MS)
     private var hiddenToken = 0
-    private var bubbleShown = false
-    private var buttonShown = true
     private var flashing = false
-    private var intoField = false
-    private var writesHeld = false
     private var provisionalWrites = 0
     private var firstTextMs: Long? = null
 
@@ -160,19 +149,8 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
             TakeEvent.Silence -> stop(TRIGGER_SILENCE, out)
             TakeEvent.MicFailed -> stop(TRIGGER_MIC, out)
             TakeEvent.PackageChanged -> stop(TRIGGER_PACKAGE, out)
-            TakeEvent.FieldGone -> {
-                intoField = false
-                stop(TRIGGER_FIELD, out)
-            }
+            TakeEvent.FieldGone -> stop(TRIGGER_FIELD, out)
             TakeEvent.FieldSent -> if (isOpen) discard(DiscardReason.SENT, null, out)
-            TakeEvent.FieldTake -> {
-                intoField = true
-                if (isOpen) syncBubble(out)
-            }
-            is TakeEvent.WritesHeld -> {
-                writesHeld = event.held
-                if (isOpen && intoField) syncBubble(out)
-            }
             TakeEvent.LanguageLeft -> if (isOpen) discard(DiscardReason.LANGUAGE, null, out)
             TakeEvent.Error -> if (isOpen) discard(DiscardReason.ERROR, null, out)
             is TakeEvent.EngineFinished -> onEngineFinished(event.delivery, out)
@@ -204,7 +182,6 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
 
     private fun opened(out: MutableList<TakeEffect>) {
         phase = Phase.OPEN
-        showBubble(out)
         scheduleCap(out)
         out += TakeEffect.SetButton(buttonMode)
     }
@@ -215,32 +192,11 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
         out += TakeEffect.Schedule((capMs - recordedMs).coerceAtLeast(0), TakeEvent.Cap(resumes))
     }
 
-    /** With the button, and for a field take only while writes are held; the preview then has nowhere else to go. */
-    private fun bubbleWanted(): Boolean = buttonShown && (!intoField || writesHeld)
-
-    private fun showBubble(out: MutableList<TakeEffect>) {
-        if (bubbleShown || !bubbleWanted()) return
-        bubbleShown = true
-        out += TakeEffect.ShowBubble
-    }
-
-    private fun hideBubble(out: MutableList<TakeEffect>) {
-        if (!bubbleShown) return
-        bubbleShown = false
-        out += TakeEffect.HideBubble
-    }
-
-    private fun syncBubble(out: MutableList<TakeEffect>) {
-        if (bubbleWanted()) showBubble(out) else hideBubble(out)
-    }
-
     private fun onButtonShown(shown: Boolean, out: MutableList<TakeEffect>) {
         hiddenToken++
-        buttonShown = shown
-        if (!shown) hideBubble(out)
         val recording = take.state == TakeState.OPEN
         when (val wait = hiddenWatch.stopInMs(shown, recording, clock())) {
-            null -> if (recording) showBubble(out)
+            null -> Unit
             0L -> stop(TRIGGER_KEYBOARD, out)
             else -> if (recording) out += TakeEffect.Schedule(wait, TakeEvent.HiddenCheckDue(hiddenToken))
         }
@@ -254,22 +210,16 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
         if (trigger == TRIGGER_MIC) flash(out) else out += TakeEffect.SetButton(buttonMode)
         out += TakeEffect.StopRecorder
         out += TakeEffect.StopEngine
-        if (trigger == TRIGGER_KEYBOARD || trigger == TRIGGER_PACKAGE) {
-            bubbleShown = false
-            out += TakeEffect.HideBubble
-        }
         out += TakeEffect.Recheck
     }
 
     private fun resume(out: MutableList<TakeEffect>) {
         if (!take.resume()) return
         resumes++
-        buttonShown = true
         out += TakeEffect.CancelCleaner
         out += TakeEffect.ResumeEngine
         out += TakeEffect.StartRecorder
         scheduleCap(out)
-        showBubble(out)
         out += TakeEffect.SetButton(buttonMode)
     }
 
@@ -313,7 +263,6 @@ class TakeSession(val take: Take, private val capMs: Long, private val clock: ()
 
     private fun end(out: MutableList<TakeEffect>) {
         phase = Phase.ENDED
-        bubbleShown = false
         out += TakeEffect.Release
         out += TakeEffect.SetButton(buttonMode)
         out += TakeEffect.Recheck
