@@ -11,8 +11,8 @@ Speech recognition and the cleanup model both run on the device. The app has no
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/dictating.png" alt="Dictating a sentence, with the take bar above the keyboard"></td>
-    <td width="50%"><img src="docs/screenshots/writing.png" alt="The Writing tab, with a style for each kind of field"></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/dictating.png" alt="Dictating a sentence, with the take bar above the keyboard"></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/writing.png" alt="The Writing tab, with a style for each kind of field"></td>
   </tr>
   <tr>
     <td valign="top"><b>Any text field.</b> The button sits on the keyboard's microphone. While it records, a bar shows the level, the time and Done.</td>
