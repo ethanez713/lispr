@@ -61,7 +61,7 @@ flowchart TD
 The host library on a synthesized sample: the raw transcript, then the cleaned text, with
 both timings.
 
-A take is 16 kHz mono PCM, at most five minutes (`take_cap_s` in `config/pipeline.json`). The recognizer is Parakeet Unified EN 0.6B, int8, through sherpa-onnx. The cleaner is S1-mini Q4_K_M through llama.cpp; on the phone that call is JNI (`android/app/src/main/cpp/cleaner_jni.cpp`). A streaming FastConformer draws the preview bubble and is not what gets inserted.
+A take is 16 kHz mono PCM, at most five minutes (`take_cap_s` in `config/pipeline.json`). The recognizer is Parakeet Unified EN 0.6B, int8, through sherpa-onnx. The cleaner is S1-mini Q4_K_M through llama.cpp; on the phone that call is JNI (`android/app/src/main/cpp/cleaner_jni.cpp`). A streaming FastConformer hears the words that show in the field while a sentence is being spoken; the recognizer's text replaces them.
 
 The host library in `stt_button/` runs the same slicer, recognizer, and cleaner on a wav, so a model choice can be heard on this machine before anything is installed. Its cleaner is llama.cpp in-process (`Cleaner` in `stt_button/cleaner.py`). On Windows, `desktop/SttHotkey.cs` owns the hotkey (Ctrl+Alt+Space to take, again to paste, Ctrl+Alt+Shift+Space to cancel), the microphone, and the paste. It streams each take over a loopback socket to a `stt_button.dictate` worker that systemd starts for that take alone. The worker runs the same slicer and chunking, and cleans with the same GGUF on the local Ollama server, or with the in-process backend when Ollama does not answer or is still loading at the stop.
 
