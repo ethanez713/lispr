@@ -34,6 +34,12 @@ data class ButtonStyle(
      * says where the button is.
      */
     fun look(mode: ButtonMode, dark: Boolean, pressed: Boolean = false): ButtonLook {
+        val look = lookOf(mode, dark, pressed)
+        // Dragged over a lit drop zone the disc can be the zone's own colour, and only the ring sets it apart.
+        return if (pressed && mode != ButtonMode.FAILED) look.copy(ring = look.mark) else look
+    }
+
+    private fun lookOf(mode: ButtonMode, dark: Boolean, pressed: Boolean): ButtonLook {
         val opacity = opacityPct / 100.0
         val resting = if (pressed) 1.0 else opacity.pow(RESTING_CURVE)
         return when (mode) {
