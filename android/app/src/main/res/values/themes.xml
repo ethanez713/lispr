@@ -12,6 +12,8 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLightStatusBar">@bool/dark_bar_icons</item>
+        <item name="android:windowLightNavigationBar">@bool/dark_bar_icons</item>
     </style>
 
     <style name="Theme.Lispr.Sheet" parent="@android:style/Theme.DeviceDefault.DayNight">
